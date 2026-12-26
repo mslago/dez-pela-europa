@@ -7,7 +7,7 @@
 <meta name="description" content="Cria um roteiro personalizado pela Europa, compara transportes e calcula o orçamento da viagem em grupo.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,650;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -18,12 +18,18 @@
    <span class="brand-mark">10</span>
    <span class="brand-text">Dez <i>pela</i><br>Europa</span>
   </a>
-  <div class="season">AGOSTO 2027</div>
+  <div class="season">VIAGEM DE GRUPO · 2027</div>
   <nav aria-label="Navegação principal">
    <button type="button" data-page="planner" class="nav-item active" aria-current="page">
     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
     <span class="nav-label">Planeador</span>
     <span class="nav-label-short">Roteiro</span>
+   </button>
+   <button type="button" data-page="stays" class="nav-item">
+    <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8"/><path d="M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"/><path d="M12 4v6"/><path d="M2 18h20"/></svg>
+    <span class="nav-label">Alojamentos</span>
+    <span class="nav-label-short">Estadias</span>
+    <span id="shortlistCount" class="count"></span>
    </button>
    <button type="button" data-page="catalog" class="nav-item">
     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v4"/><path d="M9 9h.01M15 9h.01M9 12h.01M15 12h.01"/></svg>
@@ -44,9 +50,10 @@
   </nav>
   <div class="sidebar-bottom">
    <div class="side-photo">
+    <span class="side-photo-tag">AGOSTO 2027</span>
     <div class="side-photo-copy">
      <strong>Europa à nossa maneira.</strong>
-     <p>10 amigos · Um verão</p>
+     <p>10 amigos · Um verão inesquecível</p>
     </div>
    </div>
    <a class="sheet-link" href="https://docs.google.com/spreadsheets/d/12idf3sNhW_AzqRpsd9WlL3MlF4Kbtkaazc3k56vvZUs/edit" target="_blank" rel="noopener">
@@ -54,7 +61,7 @@
     <span>Folha do grupo</span>
     <svg class="ext-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
    </a>
-   <small class="sidebar-note">Estimativas para planeamento, não reservas em tempo real.</small>
+   <small class="sidebar-note">Estimativas de planeamento, não reservas em tempo real.</small>
   </div>
  </aside>
 
@@ -70,11 +77,15 @@
     <strong id="crumb">Planeador</strong>
    </div>
    <div class="top-actions">
+    <button class="server-pill hidden" id="serverBadge" type="button" title="Sincronizado com o servidor privado do grupo — clica para definir o teu nome">
+     <i aria-hidden="true"></i>
+     <span id="serverBadgeText">Grupo</span>
+    </button>
     <button class="btn icon-only theme-toggle" id="themeToggle" type="button" aria-label="Ativar modo escuro" aria-pressed="false" title="Ativar modo escuro">
      <svg class="theme-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
      <svg class="theme-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
     </button>
-    <button class="btn quiet" id="savePlan" type="button">
+    <button class="btn secondary" id="savePlan" type="button">
      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
      <span>Guardar</span>
     </button>
@@ -86,55 +97,65 @@
   </header>
 
   <main id="planner" class="page">
-   <div class="heading">
-    <div class="heading-main">
-     <div class="title-row">
-      <div class="title-sizer" data-value="Verão pela Europa">
-       <input id="tripName" class="trip-title" aria-label="Nome da viagem" maxlength="75">
+   <section class="hero-card panel">
+    <svg class="hero-ornament" viewBox="0 0 320 200" fill="none" aria-hidden="true">
+     <circle cx="265" cy="35" r="95" stroke="currentColor" stroke-width="1" stroke-dasharray="4 5"/>
+     <circle cx="265" cy="35" r="142" stroke="currentColor" stroke-width="1"/>
+     <circle cx="265" cy="35" r="190" stroke="currentColor" stroke-width="1" stroke-dasharray="2 6"/>
+     <path d="M160 155 Q 230 95 310 110" stroke="currentColor" stroke-width="1.2"/>
+    </svg>
+    <div class="hero-top">
+     <div class="heading-main">
+      <div class="eyebrow"><span class="eyebrow-dot"></span> ROTEIRO PERSONALIZADO · VERÃO 2027</div>
+      <div class="title-row">
+       <div class="title-sizer" data-value="Verão pela Europa">
+        <input id="tripName" class="trip-title" size="1" aria-label="Nome da viagem" maxlength="75">
+       </div>
+       <button class="mini-edit" type="button" aria-label="Editar nome da viagem" id="editName" title="Editar nome">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+       </button>
       </div>
-      <button class="mini-edit" type="button" aria-label="Editar nome da viagem" id="editName" title="Editar nome">
-       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-      </button>
+      <p id="subtitle" class="heading-sub"></p>
+      <div id="heroRoute" class="hero-route" aria-label="Resumo das paragens"></div>
      </div>
-     <p id="subtitle" class="heading-sub"></p>
+     <button id="presetButton" type="button" class="btn secondary preset-btn">
+      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+      <span>Percursos sugeridos</span>
+      <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+     </button>
     </div>
-    <button id="presetButton" type="button" class="btn secondary preset-btn">
-     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-     <span>Percursos sugeridos</span>
-     <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
-    </button>
-   </div>
+
+    <div class="settings">
+     <label>
+      <span class="setting-label">Partida</span>
+      <input type="date" id="date" min="2027-01-01" max="2099-12-31">
+     </label>
+     <label>
+      <span class="setting-label">Origem</span>
+      <select id="origin"></select>
+     </label>
+     <label>
+      <span class="setting-label">Viajantes</span>
+      <div class="input-with-unit">
+       <input id="people" type="number" min="1" max="100">
+       <span>pessoas</span>
+      </div>
+     </label>
+     <label class="budget-target-label">
+      <span class="setting-label">Meta individual</span>
+      <div class="input-with-unit">
+       <input id="budget" type="number" min="0" max="100000" step="50">
+       <span>€</span>
+      </div>
+     </label>
+     <button id="settingsButton" type="button" class="btn secondary settings-btn">
+      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      <span>Preferências</span>
+     </button>
+    </div>
+   </section>
 
    <div class="summary-grid" id="summary"></div>
-
-   <div class="settings panel">
-    <label>
-     <span class="setting-label">Partida</span>
-     <input type="date" id="date" min="2027-01-01" max="2099-12-31">
-    </label>
-    <label>
-     <span class="setting-label">Origem</span>
-     <select id="origin"></select>
-    </label>
-    <label>
-     <span class="setting-label">Viajantes</span>
-     <div class="input-with-unit">
-      <input id="people" type="number" min="1" max="100">
-      <span>pessoas</span>
-     </div>
-    </label>
-    <label class="budget-target-label">
-     <span class="setting-label">Orçamento individual</span>
-     <div class="input-with-unit">
-      <input id="budget" type="number" min="0" max="100000" step="50">
-      <span>€</span>
-     </div>
-    </label>
-    <button id="settingsButton" type="button" class="btn secondary settings-btn">
-     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-     <span>Preferências</span>
-    </button>
-   </div>
 
    <div class="dashboard">
     <div class="left-column">
@@ -157,14 +178,14 @@
         <span><i class="legend bus"></i> Autocarro</span>
         <span><i class="legend night"></i> Noturno</span>
        </div>
-       <small>Passa o rato num destino para destacar</small>
+       <small>Clica ou passa o rato num destino para destacar</small>
       </div>
      </section>
 
      <section class="panel route-panel">
       <div class="section-head">
        <div>
-        <h2>Itinerário</h2>
+        <h2>Itinerário dia a dia</h2>
         <p id="routeHint" class="muted"></p>
        </div>
        <button class="btn primary" type="button" id="addCityTop">
@@ -176,7 +197,7 @@
       <div class="route-list" id="routeList"></div>
       <button class="add-row" type="button" id="addCityBottom">
        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-       <span>Adicionar destino</span>
+       <span>Adicionar próximo destino</span>
       </button>
      </section>
     </div>
@@ -198,11 +219,29 @@
    </div>
   </main>
 
-  <main id="catalog" class="page hidden">
-   <div class="heading">
+  <main id="stays" class="page hidden">
+   <div class="page-banner panel">
     <div class="heading-main">
+     <div class="eyebrow"><span class="eyebrow-dot"></span> PESQUISA POR DATAS · HOSTEL · AIRBNB · HOTEL</div>
+     <h1>Alojamentos da viagem</h1>
+     <p id="staysSub">Compara opções nas datas exatas de cada paragem, vota nos favoritos do grupo e aplica o preço ao roteiro.</p>
+    </div>
+    <div class="row">
+     <button class="btn secondary" type="button" id="addManualStay">
+      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      <span>Guardar link Airbnb / Booking</span>
+     </button>
+    </div>
+   </div>
+   <div id="staysBody"></div>
+  </main>
+
+  <main id="catalog" class="page hidden">
+   <div class="page-banner panel">
+    <div class="heading-main">
+     <div class="eyebrow"><span class="eyebrow-dot"></span> CATÁLOGO EUROPEU · ÉPOCA ALTA</div>
      <h1>Cidades e preços</h1>
-     <p>Preços de planeamento para agosto de 2027, em euros por pessoa.</p>
+     <p>Preços médios de planeamento para agosto de 2027, em euros por pessoa.</p>
     </div>
     <button class="btn primary" type="button" id="newCustom">
      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -227,8 +266,9 @@
   </main>
 
   <main id="saved" class="page hidden">
-   <div class="heading">
+   <div class="page-banner panel">
     <div class="heading-main">
+     <div class="eyebrow"><span class="eyebrow-dot"></span> COMPARAÇÃO DE CENÁRIOS</div>
      <h1>Planos guardados</h1>
      <p>Guarda várias versões e compara duração, custo diário e diferença face ao plano atual.</p>
     </div>
@@ -252,8 +292,9 @@
   </main>
 
   <main id="guide" class="page hidden">
-   <div class="heading">
+   <div class="page-banner panel">
     <div class="heading-main">
+     <div class="eyebrow"><span class="eyebrow-dot"></span> PREPARAÇÃO & REFERÊNCIAS</div>
      <h1>Guias e fontes</h1>
      <p>Metodologia de cálculo e o que verificar antes de reservarem.</p>
     </div>

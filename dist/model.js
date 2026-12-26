@@ -5,11 +5,23 @@ const key=(a,b)=>a+'>'+b;
 const plain=v=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
 const clean=(s,n)=>String(s??'').trim().slice(0,n);
 const channels=['hostel','food','local','activity','night'];
+const REGULATED_AIRBNB=new Set(['london','paris','amsterdam','barcelona','edinburgh','dublin','zurich','geneva','copenhagen','oslo','reykjavik','venice']);
+export const STAY_LABELS={hostel:'Hostel',airbnb:'Airbnb / Apart.',hotel:'Hotel 3★'};
+export function stayEstimatesFor(c){
+ const base=Number(c?.hostel??40);
+ const airbnbFactor=REGULATED_AIRBNB.has(c?.id)?1.18:base<=36?0.97:1.06;
+ return {
+  hostel:base,
+  airbnb:Math.max(12,Math.round(base*airbnbFactor)),
+  hotel:Math.max(18,Math.round(base*1.45))
+ };
+}
+const safeUrl=u=>{const s=clean(u,450);return /^https?:\/\//i.test(s)?s:'';};
 export const uid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
 export const DEFAULTS={version:2,name:'Verão pela Europa',date:'2027-08-12',people:10,budget:2250,margin:10,origin:'lisbon',roundTrip:true,bag:30,airport:21,insurance:30,misc:20,eta:25,allowNight:true,preference:'balanced',custom:{},rates:{},stops:[],legs:{}};
 export function preset(id,base=DEFAULTS){
  const p=PRESETS.find(x=>x.id===id)||PRESETS[0];
- const s={...base,origin:'lisbon',roundTrip:true,date:'2027-08-12',name:p.name,stops:p.stops.map(([city,nights])=>({id:uid(),city,nights,outings:null})),legs:{}};
+ const s={...base,origin:'lisbon',roundTrip:true,date:'2027-08-12',name:p.name,stops:p.stops.map(([city,nights])=>({id:uid(),city,nights,outings:null,stayType:'hostel',stayPrice:null,stayName:'',stayUrl:''})),legs:{}};
  const ids=['start',...s.stops.map(x=>x.id),'end'];
  p.modes.forEach((mode,i)=>s.legs[key(ids[i],ids[i+1])]={mode});
  return s;
@@ -38,7 +50,9 @@ export function normalize(raw){
  }
  const used=new Set();s.stops=(Array.isArray(raw.stops)?raw.stops:[]).slice(0,40).filter(x=>x&&Object.hasOwn(cities,x.city)).map(x=>{
    let id=clean(x.id,45);if(!/^[a-zA-Z0-9-]+$/.test(id)||used.has(id)||id==='start'||id==='end')id=uid();used.add(id);
-   return {id,city:x.city,nights:int(x.nights,1,60,2),outings:x.outings===null||x.outings===undefined||x.outings===''?null:int(x.outings,0,60,0)};
+   const stayType=['hostel','airbnb','hotel'].includes(x.stayType)?x.stayType:'hostel';
+   const stayPrice=x.stayPrice===null||x.stayPrice===undefined||x.stayPrice===''||!Number.isFinite(Number(x.stayPrice))?null:clamp(x.stayPrice,0,5000,0);
+   return {id,city:x.city,nights:int(x.nights,1,60,2),outings:x.outings===null||x.outings===undefined||x.outings===''?null:int(x.outings,0,60,0),stayType,stayPrice,stayName:clean(x.stayName,85),stayUrl:safeUrl(x.stayUrl)};
  });
  const valid=new Set(['start','end',...used]);s.legs={};for(const [k,v] of Object.entries(plain(raw.legs)).slice(0,300)){
    const [a,b,...rest]=k.split('>');if(rest.length||!valid.has(a)||!valid.has(b)||a===b||!v||typeof v!=='object')continue;
@@ -121,9 +135,10 @@ export function compute(s){
    outgoing=buildLeg(t.c,next,t.id,last?'end':stops[i+1].id,s);
   }
   const meals=t.nights+(outgoing?.nights||0)+(last?1:0),localDays=t.nights+(last?1:0),outings=t.outings??(t.nights>=2?Math.max(1,Math.floor(t.nights/3)):0);
-  const breakdown={hostel:t.nights*t.c.hostel,food:meals*t.c.food,local:localDays*t.c.local,activity:t.nights*t.c.activity,night:outings*t.c.night};
-  sum('hostel',breakdown.hostel,.72,1.45);sum('food',breakdown.food,.8,1.25);sum('local',breakdown.local,.85,1.25);sum('activity',breakdown.activity,.65,1.4);sum('night',breakdown.night,.7,1.4);
-  visits.push({...t,arrive,leave,meals,localDays,outings,breakdown,total:Object.values(breakdown).reduce((a,b)=>a+b,0)});
+  const stayOptions=stayEstimatesFor(t.c),stayRate=t.stayPrice??stayOptions[t.stayType]??t.c.hostel;
+  const breakdown={hostel:t.nights*stayRate,food:meals*t.c.food,local:localDays*t.c.local,activity:t.nights*t.c.activity,night:outings*t.c.night};
+  sum('hostel',breakdown.hostel,t.stayPrice!=null?.95:.72,t.stayPrice!=null?1.08:1.45);sum('food',breakdown.food,.8,1.25);sum('local',breakdown.local,.85,1.25);sum('activity',breakdown.activity,.65,1.4);sum('night',breakdown.night,.7,1.4);
+  visits.push({...t,arrive,leave,meals,localDays,outings,stayOptions,stayRate,breakdown,total:Object.values(breakdown).reduce((a,b)=>a+b,0)});
  }
  if(stops.length&&s.roundTrip)push(stops.at(-1).c,cities[s.origin],stops.at(-1).id,'end');
  const visitingUK=stops.some(t=>t.c.zone==='uk');

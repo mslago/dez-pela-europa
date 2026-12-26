@@ -29,6 +29,7 @@ jobs:
           node tests/model.test.mjs
           node tests/map.test.mjs
           node tests/sortable.test.mjs
+          node tests/server.test.mjs
 
   deploy:
     needs: test

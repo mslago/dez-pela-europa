@@ -1,0 +1,14 @@
+{
+  "name": "dez-pela-europa",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Planeador de viagem de grupo pela Europa com pesquisa de alojamentos e sincronização em servidor privado.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/model.test.mjs && node tests/map.test.mjs && node tests/sortable.test.mjs && node tests/server.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

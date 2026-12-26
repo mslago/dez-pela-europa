@@ -1,5 +1,5 @@
 import {CITIES,SOURCES,PRESETS,MODE_LABELS,ROUTES} from './catalog.js';
-import {DEFAULTS,preset,normalize,citiesFor,compute,moveStop,uid,encodePlan,decodePlan} from './model.js';
+import {DEFAULTS,preset,normalize,citiesFor,compute,moveStop,uid,encodePlan,decodePlan,STAY_LABELS,stayEstimatesFor} from './model.js';
 import {RouteMap} from './map.js';
 import {RouteSorter} from './sortable.js';
 
@@ -23,6 +23,10 @@ const SVG={
  up:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>',
  down:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>',
  close:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+ wallet:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>',
+ users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+ calendar:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+ clock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
  warn:'<svg class="alert-badge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
  info:'<svg class="alert-badge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
  ok:'<svg class="alert-badge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>'
@@ -34,28 +38,151 @@ function transportIcon(mode){
  return '<span class="leg-icon '+mode+'" aria-hidden="true">'+SVG[iconKey(mode)]+(overnight?'<span class="night-moon-dot">'+SVG.moon+'</span>':'')+'</span>';
 }
 
-const SEG_COLORS=['#14222e','#d4532b','#0f766e','#2563eb','#6d44b8','#c26a0c','#3d6073','#a64b63'];
+// Client-side deep-link generator (matches server.mjs so static hosting also works seamlessly)
+function buildPlatformLinks({name,country,checkin,checkout,people=10}){
+ const place=[name,country].filter(Boolean).join(', '),qPlace=encodeURIComponent(place);
+ const slug=encodeURIComponent([name,country].filter(Boolean).join('--'));
+ const half=Math.max(1,Math.ceil(people/2)),rooms=Math.max(1,Math.ceil(people/2));
+ const bookingBase='https://www.booking.com/searchresults.pt-pt.html?ss='+qPlace+'&checkin='+encodeURIComponent(checkin)+'&checkout='+encodeURIComponent(checkout)+'&group_adults='+people+'&no_rooms='+rooms+'&group_children=0';
+ return {
+  airbnbFull:'https://www.airbnb.pt/s/'+slug+'/homes?checkin='+encodeURIComponent(checkin)+'&checkout='+encodeURIComponent(checkout)+'&adults='+Math.min(16,people),
+  airbnbSplit:'https://www.airbnb.pt/s/'+slug+'/homes?checkin='+encodeURIComponent(checkin)+'&checkout='+encodeURIComponent(checkout)+'&adults='+half,
+  airbnbSplitGuests:half,
+  bookingAll:bookingBase,
+  bookingHostels:bookingBase+'&nflt=ht_id%3D203',
+  bookingApartments:bookingBase+'&nflt=ht_id%3D201',
+  hostelworld:'https://www.hostelworld.com/s?q='+qPlace+'&dateFrom='+encodeURIComponent(checkin)+'&dateTo='+encodeURIComponent(checkout)+'&number_of_guests='+people,
+  googleHotels:'https://www.google.com/travel/search?q='+encodeURIComponent('alojamento em '+place)+'&hl=pt-PT&gl=pt'
+ };
+}
+
+const SEG_COLORS=['#d8552b','#0f766e','#2563eb','#7c4dff','#c26a0c','#2f855a','#b83280','#0284c7'];
 const fields=[['hostel','Hostel','€/noite'],['food','Alimentação','€/dia'],['local','Transporte local','€/dia'],['activity','Atividades','€/dia'],['night','Vida noturna','€/saída']];
-const cats=[['transport','Transporte interurbano','#2563eb'],['baggage','Bagagem e aeroportos','#60a5fa'],['hostel','Alojamento','#0f766e'],['food','Alimentação','#e09f3e'],['local','Transportes locais','#6da367'],['activity','Visitas e atividades','#7b61b8'],['night','Vida noturna','#d4532b'],['other','Seguro, ETA e extras','#8a9ba9']];
-const stateKey='dez-europa-plan-v2',savedKey='dez-europa-saved-v2';
+const cats=[['transport','Transporte interurbano','#2563eb'],['baggage','Bagagem e aeroportos','#60a5fa'],['hostel','Alojamento','#0f766e'],['food','Alimentação','#e09f3e'],['local','Transportes locais','#6da367'],['activity','Visitas e atividades','#7b61b8'],['night','Vida noturna','#d8552b'],['other','Seguro, ETA e extras','#8a9ba9']];
+const stateKey='dez-europa-plan-v2',savedKey='dez-europa-saved-v2',shortlistKey='dez-europa-shortlist-v2',nickKey='dez-europa-nick';
 const loadLocal=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}};
-let state=normalize(loadLocal(stateKey,preset('balanced'))),savedRaw=loadLocal(savedKey,[]),saved=Array.isArray(savedRaw)?savedRaw.filter(x=>x&&x.state&&x.id).slice(0,40):[];
+
+let state=normalize(loadLocal(stateKey,preset('balanced')));
+let savedRaw=loadLocal(savedKey,[]),saved=Array.isArray(savedRaw)?savedRaw.filter(x=>x&&x.state&&x.id).slice(0,60):[];
+let shortlistRaw=loadLocal(shortlistKey,[]),shortlist=Array.isArray(shortlistRaw)?shortlistRaw.filter(x=>x&&x.id&&x.city):[];
+let nickname=(()=>{try{return localStorage.getItem(nickKey)||'Amigo'}catch{return 'Amigo'}})();
+const clientId=uid();
+
 let page='planner',scope='person',model,toastTimer,undoState=null,map,sorter;
+let serverInfo={connected:false,livePricing:false,provider:'local',revision:0};
+let syncTimer=null;
+let staysStopId=null,staysFilter='all',staysSplit=false,staysSort='rec',staysSearchSeq=0,staysLastData=null,staysLoading=false;
+
 window.addEventListener('site-theme-change',e=>map?.setTheme(e.detail));
 let imported=false;
 if(location.hash.startsWith('#plan=')){
  try{state=decodePlan(location.hash.slice(6));imported=true;history.replaceState(null,'',location.pathname+location.search)}catch{/* keep last valid plan */}
+}else if(['#stays','#catalog','#saved','#guide'].includes(location.hash)){
+ page=location.hash.slice(1);
 }
 
-function persist(){try{localStorage.setItem(stateKey,JSON.stringify(state));localStorage.setItem(savedKey,JSON.stringify(saved))}catch{}}
+function persist(pushServer=false){
+ try{
+  localStorage.setItem(stateKey,JSON.stringify(state));
+  localStorage.setItem(savedKey,JSON.stringify(saved));
+  localStorage.setItem(shortlistKey,JSON.stringify(shortlist));
+ }catch{}
+ if(pushServer&&serverInfo.connected){
+  clearTimeout(syncTimer);
+  syncTimer=setTimeout(pushGroupState,280);
+ }
+}
+
+async function pushGroupState(){
+ if(!serverInfo.connected)return;
+ try{
+  const res=await fetch('/api/group',{
+   method:'PUT',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({plan:state,saved,author:nickname,clientId})
+  });
+  if(res.ok){
+   const data=await res.json();
+   if(data.revision)serverInfo.revision=data.revision;
+  }
+ }catch{}
+}
+
+async function pullGroupState(){
+ try{
+  const res=await fetch('/api/group');
+  if(!res.ok)return;
+  const data=await res.json();
+  if(!data.ok)return;
+  serverInfo.revision=data.revision||serverInfo.revision;
+  state=normalize(data.plan);
+  if(Array.isArray(data.saved))saved=data.saved.filter(x=>x&&x.id&&x.state);
+  if(Array.isArray(data.shortlist))shortlist=data.shortlist;
+  persist(false);
+  render(false);
+ }catch{}
+}
+
+async function initServerSync(){
+ try{
+  const res=await fetch('/api/status',{cache:'no-store'});
+  if(!res.ok)return;
+  const status=await res.json();
+  if(!status?.ok)return;
+  serverInfo={connected:true,livePricing:Boolean(status.livePricing),provider:status.provider,revision:status.revision||1};
+  updateServerBadge();
+  if(!imported)await pullGroupState();
+  else await pushGroupState();
+  if(page==='stays')fetchStaysForCurrentStop();
+
+  const connectSSE=()=>{
+   const es=new EventSource('/api/events');
+   es.addEventListener('sync',e=>{
+    try{
+     const msg=JSON.parse(e.data||'{}');
+     if(msg.clientId&&msg.clientId===clientId)return;
+     if(msg.revision&&msg.revision<=serverInfo.revision)return;
+     pullGroupState();
+    }catch{}
+   });
+  };
+  if(document.readyState==='complete')setTimeout(connectSSE,400);
+  else window.addEventListener('load',()=>setTimeout(connectSSE,400),{once:true});
+ }catch{/* running in static/GitHub Pages mode */}
+}
+
+function updateServerBadge(){
+ const badge=$('serverBadge');if(!badge)return;
+ badge.classList.toggle('hidden',!serverInfo.connected);
+ if(serverInfo.connected){
+  $('serverBadgeText').textContent='Grupo · '+nickname;
+  badge.title='Ligado ao servidor do grupo ('+(serverInfo.livePricing?'Google Hotels ao vivo':'OpenStreetMap + links diretos')+') — clica para mudar o teu nome';
+ }
+}
+
+function serverSettingsDialog(){
+ openModal('Servidor privado do grupo','Todas as alterações e favoritos de alojamento são sincronizados em tempo real entre amigos.',
+  '<form id="nickForm" class="modal-pad modal-form">'+
+   '<label class="field">O teu nome (para votos e favoritos)<input type="text" name="nick" maxlength="30" required value="'+esc(nickname)+'" placeholder="Ex.: Marcelo"></label>'+
+   '<div class="modal-note"><strong>Estado da pesquisa de alojamentos:</strong> '+(serverInfo.livePricing?'Preços e fotos ao vivo ativos via <b>Google Hotels & Vacation Rentals (SerpApi)</b>.':'Diretório de propriedades reais ativo via <b>OpenStreetMap Overpass</b> + links diretos Airbnb/Booking/Hostelworld. Para ativar preços e fotos em tempo real no servidor, define <code>SERPAPI_KEY</code> no ficheiro <code>.env</code>.')+'</div>'+
+   '<div class="modal-actions"><button class="btn primary" type="submit">Guardar nome</button></div>'+
+  '</form>');
+ $('nickForm').onsubmit=e=>{
+  e.preventDefault();
+  nickname=(new FormData(e.target).get('nick')||'').toString().trim().slice(0,30)||'Amigo';
+  try{localStorage.setItem(nickKey,nickname);}catch{}
+  updateServerBadge();closeModal();if(page==='stays')renderStays();
+  toast('Nome atualizado para '+nickname+'.');
+ };
+}
+
 function toast(message,undo=false){
  $('toast').innerHTML=esc(message)+(undo?' <button type="button" id="undoToast">Desfazer</button>':'');
  $('toast').classList.add('visible');
- if(undo)$('undoToast').onclick=()=>{if(undoState){state=undoState;undoState=null;render();toast('Alteração desfeita.')}};
+ if(undo)$('undoToast').onclick=()=>{if(undoState){state=undoState;undoState=null;persist(true);render();toast('Alteração desfeita.')}};
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),undo?6500:3000);
 }
 
-// Preserve keyboard focus across DOM re-renders (e.g. clicking +/− nights or editing inputs)
 function captureFocus(){
  const el=document.activeElement;
  if(!el||!el.closest('#routeList,#budgetBody'))return null;
@@ -76,13 +203,15 @@ function change(fn,message){
  undoState=structuredClone(state);
  fn();
  state=normalize(state);
- render();
+ persist(true);
+ render(false);
  restoreFocus(focusSel);
  if(message)toast(message,true);
 }
 
-function showPage(p){
- if(!['planner','catalog','saved','guide'].includes(p))return;
+function showPage(p,focusStopId=null){
+ if(!['planner','stays','catalog','saved','guide'].includes(p))return;
+ if(focusStopId){staysStopId=focusStopId;staysLastData=null;}
  page=p;
  document.querySelectorAll('main.page').forEach(el=>el.classList.toggle('hidden',el.id!==page));
  document.querySelectorAll('.nav-item').forEach(el=>{
@@ -91,22 +220,26 @@ function showPage(p){
   if(active)el.setAttribute('aria-current','page');
   else el.removeAttribute('aria-current');
  });
- $('crumb').textContent={planner:'Planeador',catalog:'Cidades e preços',saved:'Planos guardados',guide:'Guias e fontes'}[p];
+ $('crumb').textContent={planner:'Planeador',stays:'Alojamentos',catalog:'Cidades e preços',saved:'Planos guardados',guide:'Guias e fontes'}[p];
  window.scrollTo({top:0,behavior:'instant'});
- render();
+ render(false);
 }
 
-function render(){
+function render(saveLocal=true){
  sorter?.cancel();
- model=compute(state);persist();$('savedCount').textContent=saved.length?saved.length:'';
+ model=compute(state);
+ if(saveLocal)persist(false);
+ $('savedCount').textContent=saved.length?saved.length:'';
+ if($('shortlistCount'))$('shortlistCount').textContent=shortlist.length?shortlist.length:'';
  if(page==='planner')renderPlanner();
+ if(page==='stays')renderStays();
  if(page==='catalog')renderCatalog();
  if(page==='saved')renderSaved();
  if(page==='guide')renderGuide();
 }
 
-function kpi(label,value,sub,key=false){
- return '<div class="panel kpi '+(key?'key':'')+'"><div class="kpi-label">'+esc(label)+'</div><div class="kpi-value">'+esc(value)+'</div><small>'+esc(sub)+'</small></div>';
+function kpi(label,value,sub,icon,key=false){
+ return '<div class="panel kpi '+(key?'key':'')+'"><div class="kpi-top"><div class="kpi-label">'+esc(label)+'</div><span class="kpi-badge" aria-hidden="true">'+SVG[icon]+'</span></div><div class="kpi-value">'+esc(value)+'</div><small>'+esc(sub)+'</small></div>';
 }
 
 function syncTitleSizer(val){
@@ -116,51 +249,65 @@ function syncTitleSizer(val){
 
 function renderPlanner(){
  const {days,hotelNights,transitNights,withMargin,group,end,hours:time}=model,n=model.stops.length;
+ const origin=model.cities[state.origin];
  $('tripName').value=state.name;
  syncTitleSizer(state.name);
  $('subtitle').textContent=n?dateFmt(state.date)+' – '+dateFmt(end,true)+' · '+state.people+' viajantes · '+n+' destino'+(n===1?'':'s'):'Escolhe as cidades e constrói o percurso.';
+
+ if($('heroRoute')){
+  if(n){
+   const parts=['<span class="hero-chip origin">'+esc(origin.flag+' '+origin.name)+'</span>'];
+   model.stops.forEach(s=>parts.push('<span class="hero-chip">'+esc(s.c.flag+' '+s.c.name)+' <small>'+s.nights+'n</small></span>'));
+   if(state.roundTrip)parts.push('<span class="hero-chip origin">'+esc(origin.flag)+'</span>');
+   $('heroRoute').innerHTML=parts.join('<span class="hero-arrow" aria-hidden="true">→</span>');
+  }else $('heroRoute').innerHTML='';
+ }
+
  $('summary').innerHTML=
-  kpi('Custo por pessoa',money(withMargin),'Inclui '+state.margin+'% de margem',true)+
-  kpi('Total do grupo',money(group),state.people+' pessoas')+
-  kpi('Duração',days+' dias',hotelNights+' noites em hostel · '+transitNights+' em trânsito')+
-  kpi('Tempo em viagem','~'+hours(time),model.legs.length+' ligações · +3h por voo');
+  kpi('Custo por pessoa',money(withMargin),'Inclui '+state.margin+'% de margem','wallet',true)+
+  kpi('Total do grupo',money(group),state.people+' pessoas','users')+
+  kpi('Duração',days+' dias',hotelNights+' noites estadia · '+transitNights+' em trânsito','calendar')+
+  kpi('Tempo em viagem','~'+hours(time),model.legs.length+' ligações · +3h por voo','clock');
 
  $('date').value=state.date;$('people').value=state.people;$('budget').value=state.budget;
  const originOpts=Object.values(model.cities).sort((a,b)=>a.name.localeCompare(b.name,'pt')).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.flag+' '+c.name)+'</option>').join('');
  if($('origin').dataset.signature!==originOpts){$('origin').innerHTML=originOpts;$('origin').dataset.signature=originOpts}
  $('origin').value=state.origin;
 
- $('mapLine').textContent=n?model.cities[state.origin].name+' · '+model.stops.map(x=>x.c.name).join(' · ')+(state.roundTrip?' · '+model.cities[state.origin].name:''):'Seleciona um destino para o mapa.';
+ $('mapLine').textContent=n?origin.name+' · '+model.stops.map(x=>x.c.name).join(' · ')+(state.roundTrip?' · '+origin.name:''):'Seleciona um destino para o mapa.';
  $('routeMap').setAttribute('aria-label','Mapa do percurso: '+$('mapLine').textContent);
- $('routeHint').textContent=n?hotelNights+' noites de estadia, '+transitNights+' em viagem. Arrasta pelo número para reordenar.':'Adiciona o primeiro destino.';
+ $('routeHint').textContent=n?hotelNights+' noites de estadia, '+transitNights+' em trânsito. Arrasta pelo número para reordenar.':'Adiciona o primeiro destino.';
 
- // Proportional nights bar
- $('timelineBar').innerHTML=n?model.stops.map((v,i)=>'<button type="button" class="timeline-seg" data-jump="'+esc(v.id)+'" style="flex:'+v.nights+';background:'+SEG_COLORS[i%SEG_COLORS.length]+'" title="'+esc(v.c.name+': '+v.nights+' noite'+(v.nights!==1?'s':''))+'"><span>'+esc(v.c.name)+'</span> '+v.nights+'n</button>').join(''):'';
+ $('timelineBar').innerHTML=n?model.stops.map((v,i)=>'<button type="button" class="timeline-seg" data-jump="'+esc(v.id)+'" style="flex:'+v.nights+';background:'+SEG_COLORS[i%SEG_COLORS.length]+'" title="'+esc(v.c.name+': '+v.nights+' noite'+(v.nights!==1?'s':''))+'"><span>'+esc(v.c.name)+'</span><em>'+v.nights+'n</em></button>').join(''):'';
 
  const legHTML=l=>{
   const label=l.a.id===l.b.id?'Mesmo destino':MODE_LABELS[l.mode];
   const sub=[hours(l.hours)+(l.mode==='flight'?' de voo':''),l.nights?l.nights+' noite'+(l.nights!==1?'s':'')+' em trânsito':null,l.requested==='auto'?'Auto':null].filter(Boolean).join(' · ');
   const tag=l.customPrice?'Manual':l.kind==='model'?'Modelo':l.kind==='reference'?'Ref.':'Manual';
   const tagCls=l.customPrice?'manual':l.kind==='reference'?'ref':'';
-  return '<div class="leg">'+transportIcon(l.mode)+'<div class="leg-title"><strong>'+esc(label)+'</strong><small>'+esc(sub)+'</small></div><span class="leg-source '+tagCls+'" title="Origem da estimativa de preço">'+esc(tag)+'</span><span class="leg-price">'+money(l.total)+'</span><button type="button" class="icon-btn" data-leg="'+esc(l.key)+'" aria-label="Editar ligação '+esc(l.a.name+' a '+l.b.name)+'" title="Editar transporte">'+SVG.edit+'</button></div>';
+  return '<div class="leg"><div class="leg-pill">'+transportIcon(l.mode)+'<div class="leg-title"><strong>'+esc(label)+'</strong><small>'+esc(sub)+'</small></div><span class="leg-source '+tagCls+'" title="Origem da estimativa de preço">'+esc(tag)+'</span><span class="leg-price">'+money(l.total)+'</span><button type="button" class="icon-btn" data-leg="'+esc(l.key)+'" aria-label="Editar ligação '+esc(l.a.name+' a '+l.b.name)+'" title="Editar transporte">'+SVG.edit+'</button></div></div>';
  };
 
- const origin=model.cities[state.origin];
  let html='<div class="terminal"><span class="terminal-mark" aria-hidden="true">'+SVG.home+'</span><strong>'+esc(origin.flag+' '+origin.name)+'</strong><span class="terminal-meta">Partida · '+esc(dateFmt(state.date))+'</span></div>';
- if(!n)html+='<div class="empty">Adiciona cidades para calcular transportes e alojamento.</div>';
+ if(!n)html+='<div class="empty" style="margin-top:10px">Adiciona cidades para calcular transportes e alojamento.</div>';
  model.stops.forEach((v,i)=>{
+  const sights=v.c.attractions?.length?v.c.attractions.slice(0,2).join(' · '):'';
+  const stayTag=v.stayName
+   ?(v.stayUrl?'<a href="'+esc(v.stayUrl)+'" target="_blank" rel="noopener" class="stay-Chosen-badge">'+esc(v.stayName)+' · '+money(v.stayRate)+'/noite ↗</a>':'<span class="stay-Chosen-badge">'+esc(v.stayName)+' · '+money(v.stayRate)+'/noite</span>')
+   :'<span>'+esc(STAY_LABELS[v.stayType]||'Hostel')+' '+money(v.stayRate)+'/noite</span>';
   html+='<div class="route-destination" data-sort-id="'+esc(v.id)+'">'+legHTML(model.legs[i]);
   html+='<article class="stop" id="stop-'+esc(v.id)+'" data-stop="'+esc(v.id)+'">'+
    '<div class="stop-main">'+
     '<button type="button" class="drag stop-number" data-drag="'+esc(v.id)+'" aria-label="Arrastar '+esc(v.c.name)+'" title="Arrastar para reordenar (ou usar setas ↑/↓)"><span class="drag-grip" aria-hidden="true">⠿</span><span aria-hidden="true">'+(i+1)+'</span></button>'+
-    '<div class="stop-info"><strong>'+esc(v.c.flag+' '+v.c.name)+'</strong><div class="stop-meta-line"><span>'+esc(v.c.country)+'</span><span>·</span><span class="stop-date">'+esc(dateFmt(v.arrive)+' – '+dateFmt(v.leave))+'</span></div></div>'+
+    '<div class="stop-info"><strong>'+esc(v.c.flag+' '+v.c.name)+'</strong><div class="stop-meta-line"><span>'+esc(v.c.country)+'</span><span class="stop-date">'+esc(dateFmt(v.arrive)+' – '+dateFmt(v.leave))+'</span></div>'+(sights?'<div class="stop-sights" title="'+esc(v.c.attractions.join(' · '))+'">✦ '+esc(sights)+'</div>':'')+'</div>'+
     '<div class="nights-wrap"><small>Noites</small><div class="stepper"><button type="button" data-act="minus" data-id="'+v.id+'" aria-label="Menos uma noite em '+esc(v.c.name)+'" '+(v.nights<=1?'disabled':'')+'>−</button><input type="number" min="1" max="60" aria-label="Noites em '+esc(v.c.name)+'" data-night-input="'+v.id+'" value="'+v.nights+'"><button type="button" data-act="plus" data-id="'+v.id+'" aria-label="Mais uma noite em '+esc(v.c.name)+'" '+(v.nights>=60?'disabled':'')+'>+</button></div></div>'+
     '<div class="stop-cost">'+money(v.total)+'<small>estadia e dia</small></div>'+
    '</div>'+
    '<div class="stop-more">'+
-    '<div class="stop-chips"><span>'+money(v.c.hostel)+'/noite</span><span>·</span><span>'+money(v.c.food+v.c.local+v.c.activity)+'/dia</span><span>·</span><span>'+v.outings+' saída'+(v.outings!==1?'s':'')+'</span></div>'+
+    '<div class="stop-chips">'+stayTag+'<span>·</span><span>'+money(v.c.food+v.c.local+v.c.activity)+'/dia</span><span>·</span><span>'+v.outings+' saída'+(v.outings!==1?'s':'')+'</span></div>'+
     '<div class="stop-foot-actions">'+
-     '<button type="button" class="stop-edit-btn" data-act="details" data-id="'+v.id+'">Editar custos</button>'+
+     '<button type="button" class="stop-edit-btn" data-act="stays" data-id="'+v.id+'">Alojamentos</button>'+
+     '<button type="button" class="stop-edit-btn" data-act="details" data-id="'+v.id+'">Custos</button>'+
      '<button type="button" class="icon-btn" data-act="up" data-id="'+v.id+'" aria-label="Subir '+esc(v.c.name)+'" title="Mover para cima" '+(i===0?'disabled':'')+'>'+SVG.up+'</button>'+
      '<button type="button" class="icon-btn" data-act="down" data-id="'+v.id+'" aria-label="Descer '+esc(v.c.name)+'" title="Mover para baixo" '+(i===n-1?'disabled':'')+'>'+SVG.down+'</button>'+
      '<button type="button" class="icon-btn delete" data-act="remove" data-id="'+v.id+'" aria-label="Remover '+esc(v.c.name)+'" title="Remover destino">'+SVG.close+'</button>'+
@@ -185,17 +332,429 @@ function renderPlanner(){
  map.set(model,state);
 }
 
+/* ── Alojamentos (Stays) Page ─────────────────────────────────────────────── */
+function activeStayStop(){
+ if(!model.stops.length)return null;
+ let found=model.stops.find(s=>s.id===staysStopId);
+ if(!found){found=model.stops[0];staysStopId=found.id;}
+ return found;
+}
+
+async function fetchStaysForCurrentStop(forceRefresh=false){
+ const stop=activeStayStop();if(!stop)return;
+ const seq=++staysSearchSeq;
+ staysLoading=true;
+ paintStaysResultsOnly();
+ const params=new URLSearchParams({
+  city:stop.city,
+  name:stop.c.name,
+  country:stop.c.country||'',
+  lat:stop.c.lat??'',
+  lon:stop.c.lon??'',
+  hostel:String(stop.c.hostel),
+  checkin:stop.arrive,
+  checkout:stop.leave,
+  people:String(state.people),
+  kind:staysFilter,
+  split:staysSplit?'1':'0',
+  refresh:forceRefresh?'1':'0'
+ });
+ try{
+  const res=await fetch('/api/stays/search?'+params.toString());
+  if(!res.ok)throw new Error('offline');
+  const data=await res.json();
+  if(seq!==staysSearchSeq)return;
+  staysLastData=data;
+ }catch{
+  if(seq!==staysSearchSeq)return;
+  const links=buildPlatformLinks({name:stop.c.name,country:stop.c.country,checkin:stop.arrive,checkout:stop.leave,people:state.people});
+  const est=stayEstimatesFor(stop.c);
+  const rooms=Math.max(1,Math.ceil(state.people/2));
+  staysLastData={
+   ok:true,
+   provider:'static',
+   livePricing:false,
+   city:stop.city,
+   checkin:stop.arrive,
+   checkout:stop.leave,
+   nights:stop.nights,
+   people:state.people,
+   note:'Modo estático: inicia o servidor privado (node server.mjs) para pesquisar alojamentos em tempo real, ou usa os links diretos abaixo com as datas preenchidas.',
+   links,
+   items:[
+    {id:'st-hostel',title:'Hostels para grupos em '+stop.c.name,kind:'hostel',badge:'Hostel · Grupo',neighborhood:'Dormitório exclusivo 10 camas ou 6+4',amenities:['Quartos de grupo','Zona social'],pricePerPersonNight:est.hostel,totalPersonStay:est.hostel*stop.nights,totalGroupPrice:est.hostel*stop.nights*state.people,unitsLabel:state.people+' camas',url:links.hostelworld},
+    {id:'st-airbnb',title:(staysSplit?'2× Apartamentos':'Apartamento inteiro')+' em '+stop.c.name,kind:'airbnb',badge:'Airbnb / Apart.',neighborhood:'Cozinha equipada · ideal para grupo',amenities:['Cozinha','Check-in autónomo'],pricePerPersonNight:est.airbnb,totalPersonStay:est.airbnb*stop.nights,totalGroupPrice:est.airbnb*stop.nights*state.people,unitsLabel:staysSplit?'2 apartamentos':'1 alojamento inteiro',url:staysSplit?links.airbnbSplit:links.airbnbFull},
+    {id:'st-hotel',title:'Hotéis 3★ em '+stop.c.name,kind:'hotel',badge:'Hotel 3★',neighborhood:'Quartos duplos ou triplos',amenities:['Casa de banho privada','Receção 24h'],pricePerPersonNight:est.hotel,totalPersonStay:est.hotel*stop.nights,totalGroupPrice:est.hotel*stop.nights*state.people,unitsLabel:rooms+' quartos duplos',url:links.bookingAll}
+   ].filter(x=>staysFilter==='all'||x.kind===staysFilter)
+  };
+ }finally{
+  if(seq===staysSearchSeq){staysLoading=false;paintStaysResultsOnly();}
+ }
+}
+
+function renderStays(){
+ const root=$('staysBody');if(!root)return;
+ if(!model.stops.length){
+  root.innerHTML='<div class="empty">Ainda não tens destinos no teu roteiro. Adiciona cidades no Planeador para pesquisar alojamentos nas datas certas.</div>';
+  return;
+ }
+ const stop=activeStayStop();
+ const links=buildPlatformLinks({name:stop.c.name,country:stop.c.country,checkin:stop.arrive,checkout:stop.leave,people:state.people});
+ const est=stop.stayOptions||stayEstimatesFor(stop.c);
+ const half=links.airbnbSplitGuests,rest=Math.max(1,state.people-half);
+ $('staysSub').textContent=state.people+' viajantes · Datas sincronizadas automaticamente com o teu itinerário.';
+
+ const tabsHTML='<div class="stays-stops" role="tablist" aria-label="Destinos do roteiro">'+model.stops.map((s,i)=>{
+  const active=s.id===stop.id;
+  const rateLabel=s.stayName?s.stayName+' · '+money(s.stayRate)+'/n':(STAY_LABELS[s.stayType]||'Hostel')+' · '+money(s.stayRate)+'/noite';
+  return '<button type="button" role="tab" aria-selected="'+active+'" class="stay-stop-tab '+(active?'active':'')+'" data-stay-stop="'+esc(s.id)+'">'+
+   '<strong>'+(i+1)+'. '+esc(s.c.flag+' '+s.c.name)+'</strong>'+
+   '<span class="tab-dates">'+esc(dateFmt(s.arrive)+' – '+dateFmt(s.leave))+' · '+s.nights+' noite'+(s.nights!==1?'s':'')+'</span>'+
+   '<span class="tab-rate">'+esc(rateLabel)+'</span>'+
+  '</button>';
+ }).join('')+'</div>';
+
+ const modes=[
+  ['hostel','Hostel (Dormitório / Grupo)',est.hostel,'Camas ou quarto exclusivo para '+state.people],
+  ['airbnb','Airbnb / Apartamento',est.airbnb,'1 casa grande ou 2× apartamentos ('+half+'+'+rest+')'],
+  ['hotel','Hotel 3★ (Quartos duplos)',est.hotel,Math.max(1,Math.ceil(state.people/2))+' quartos duplos/triplos']
+ ];
+ const overviewHTML='<section class="panel stays-overview">'+
+  '<div>'+
+   '<h2>Tipo de alojamento em '+esc(stop.c.flag+' '+stop.c.name)+'</h2>'+
+   '<p class="muted">'+esc(dateFmt(stop.arrive,true)+' → '+dateFmt(stop.leave,true))+' ('+stop.nights+' noite'+(stop.nights!==1?'s':'')+' · '+state.people+' pessoas)</p>'+
+  '</div>'+
+  (stop.stayPrice!=null?
+   '<div class="active-custom-stay"><span>✦ Orçamento atual usa alojamento escolhido: <strong>'+esc(stop.stayName||'Personalizado')+'</strong> ('+money(stop.stayRate)+'/noite por pessoa · '+money(stop.stayRate*stop.nights*state.people)+' grupo)</span><button type="button" class="btn secondary" id="clearCustomStay" style="min-height:32px;padding:5px 11px;font-size:12px">Repor estimativa</button></div>':'')+
+  '<div class="stays-mode-grid">'+modes.map(([k,title,rate,desc])=>{
+   const isSelected=stop.stayPrice==null&&stop.stayType===k;
+   return '<button type="button" class="stay-mode-card '+(isSelected?'active':'')+'" data-set-stay-mode="'+k+'">'+
+    '<div class="stay-mode-top"><strong>'+esc(title)+'</strong>'+(isSelected?'<span class="stay-mode-check">Ativo</span>':'')+'</div>'+
+    '<div class="stay-mode-price">'+money(rate)+' <span>/noite · pessoa</span></div>'+
+    '<small>'+money(rate*stop.nights)+' estadia/pessoa · '+money(rate*stop.nights*state.people)+' grupo</small>'+
+    '<small>'+esc(desc)+'</small>'+
+   '</button>';
+  }).join('')+'</div>'+
+  '<div class="launchpad">'+
+   '<div class="launchpad-head"><strong>Abrir pesquisa com datas e '+state.people+' viajantes preenchidos</strong><small>Check-in '+esc(stop.arrive)+' · Check-out '+esc(stop.leave)+'</small></div>'+
+   '<div class="platform-links">'+
+    '<a class="plat-btn airbnb" href="'+esc(links.airbnbFull)+'" target="_blank" rel="noopener"><i class="plat-dot"></i> Airbnb · '+state.people+' adultos ↗</a>'+
+    (state.people>=4?'<a class="plat-btn airbnb" href="'+esc(links.airbnbSplit)+'" target="_blank" rel="noopener" title="Mais fácil encontrar 2 apartamentos próximos de '+half+' pessoas cada"><i class="plat-dot"></i> Airbnb · 2× Apts ('+half+'+'+rest+') ↗</a>':'')+
+    '<a class="plat-btn booking" href="'+esc(links.bookingAll)+'" target="_blank" rel="noopener"><i class="plat-dot"></i> Booking.com · Todos ↗</a>'+
+    '<a class="plat-btn booking" href="'+esc(links.bookingApartments)+'" target="_blank" rel="noopener">Booking · Apartamentos ↗</a>'+
+    '<a class="plat-btn hostel" href="'+esc(links.bookingHostels)+'" target="_blank" rel="noopener">Booking · Hostels ↗</a>'+
+    '<a class="plat-btn hostel" href="'+esc(links.hostelworld)+'" target="_blank" rel="noopener"><i class="plat-dot"></i> Hostelworld ↗</a>'+
+    '<a class="plat-btn" href="'+esc(links.googleHotels)+'" target="_blank" rel="noopener">Google Hotels ↗</a>'+
+   '</div>'+
+  '</div>'+
+ '</section>';
+
+ const cityShortlist=shortlist
+  .filter(x=>x.city===stop.city)
+  .sort((a,b)=>(b.votes?.length||0)-(a.votes?.length||0));
+
+ const shortlistHTML='<section class="panel shortlist-panel">'+
+  '<div class="row" style="justify-content:space-between"><div><h2>Favoritos do grupo em '+esc(stop.c.name)+'</h2><p class="muted">'+(cityShortlist.length?cityShortlist.length+' opção(ões) guardadas para comparar e votar.':'Guarda opções da pesquisa abaixo ou cola um link do Airbnb / Booking.')+'</p></div><button type="button" class="btn secondary" id="addManualStayInline">+ Colar link</button></div>'+
+  (cityShortlist.length?'<div class="shortlist-grid">'+cityShortlist.map(item=>{
+   const voted=(item.votes||[]).includes(nickname);
+   const isPicked=stop.stayPrice===item.pricePerPersonNight&&stop.stayName===item.title;
+   return '<article class="short-card '+(isPicked?'picked':'')+'">'+
+    '<div class="short-top"><div><span class="in-route-pill" style="margin:0 0 4px">'+esc(STAY_LABELS[item.kind]||'Alojamento')+'</span><strong>'+esc(item.title)+'</strong></div><button type="button" class="vote-btn '+(voted?'voted':'')+'" data-vote-short="'+esc(item.id)+'" title="Votos: '+esc((item.votes||[]).join(', ')||'nenhum')+'">♥ '+(item.votes?.length||0)+'</button></div>'+
+    '<div class="tabular" style="font-size:14px"><b>'+money(item.pricePerPersonNight)+'</b> <small>/noite por pessoa · '+money(item.pricePerPersonNight*stop.nights*state.people)+' grupo ('+stop.nights+'n)</small></div>'+
+    (item.notes?'<small>'+esc(item.notes)+'</small>':'')+
+    '<small>Adicionado por '+esc(item.addedBy||'Grupo')+'</small>'+
+    '<div class="stay-actions">'+
+     '<button type="button" class="btn '+(isPicked?'secondary':'primary')+'" data-apply-short="'+esc(item.id)+'">'+(isPicked?'✓ No orçamento':'Usar no roteiro')+'</button>'+
+     (item.url?'<a class="btn secondary" href="'+esc(item.url)+'" target="_blank" rel="noopener">Abrir ↗</a>':'')+
+     '<button type="button" class="btn danger" style="flex:0 0 34px;padding:0" data-del-short="'+esc(item.id)+'" aria-label="Remover favorito">×</button>'+
+    '</div>'+
+   '</article>';
+  }).join('')+'</div>':'')+
+ '</section>';
+
+ const resultsShell='<section class="panel stays-results-panel">'+
+  '<div class="stays-toolbar">'+
+   '<div class="seg" id="staysKindSeg" role="group" aria-label="Filtrar tipo de alojamento">'+
+    [['all','Todos'],['hostel','Hostels'],['airbnb','Airbnb / Apart.'],['hotel','Hotéis']].map(([k,l])=>'<button type="button" data-stay-kind="'+k+'" class="'+(staysFilter===k?'active':'')+'">'+esc(l)+'</button>').join('')+
+   '</div>'+
+   '<div class="row">'+
+    (state.people>=4?'<label class="check" style="font-size:12.5px"><input type="checkbox" id="staysSplitToggle" '+(staysSplit?'checked':'')+'> Dividir em 2 apts ('+half+'+'+rest+')</label>':'')+
+    '<select id="staysSortSelect" aria-label="Ordenar alojamentos" style="width:auto;min-height:34px;padding:6px 28px 6px 10px;font-size:12.5px"><option value="rec" '+(staysSort==='rec'?'selected':'')+'>Ordenar: Recomendados</option><option value="price" '+(staysSort==='price'?'selected':'')+'>Ordenar: Menor preço</option></select>'+
+    '<button type="button" class="btn secondary" id="refreshStays" style="min-height:34px;padding:6px 11px;font-size:12.5px">↻ Atualizar</button>'+
+   '</div>'+
+  '</div>'+
+  '<div id="staysResultsInner"></div>'+
+ '</section>';
+
+ root.innerHTML=tabsHTML+overviewHTML+shortlistHTML+resultsShell;
+
+ // Bind events on rendered stays view
+ root.querySelectorAll('[data-stay-stop]').forEach(b=>b.onclick=()=>{
+  staysStopId=b.dataset.stayStop;staysLastData=null;renderStays();
+ });
+ root.querySelectorAll('[data-set-stay-mode]').forEach(b=>b.onclick=()=>{
+  const k=b.dataset.setStayMode;
+  change(()=>{
+   const t=state.stops.find(x=>x.id===stop.id);
+   if(t){t.stayType=k;t.stayPrice=null;t.stayName='';t.stayUrl='';}
+  },'Alojamento alterado para '+STAY_LABELS[k]+'.');
+ });
+ if($('clearCustomStay'))$('clearCustomStay').onclick=()=>change(()=>{
+  const t=state.stops.find(x=>x.id===stop.id);
+  if(t){t.stayPrice=null;t.stayName='';t.stayUrl='';}
+ },'Estimativa padrão reposta.');
+ if($('addManualStayInline'))$('addManualStayInline').onclick=()=>manualStayDialog(stop);
+
+ $('staysKindSeg').onclick=e=>{
+  const b=e.target.closest('[data-stay-kind]');if(!b)return;
+  staysFilter=b.dataset.stayKind;staysLastData=null;renderStays();
+ };
+ if($('staysSplitToggle'))$('staysSplitToggle').onchange=e=>{
+  staysSplit=e.target.checked;staysLastData=null;renderStays();
+ };
+ $('staysSortSelect').onchange=e=>{staysSort=e.target.value;paintStaysResultsOnly();};
+ $('refreshStays').onclick=()=>fetchStaysForCurrentStop(true);
+
+ root.querySelectorAll('[data-vote-short]').forEach(b=>b.onclick=()=>voteShortlist(b.dataset.voteShort));
+ root.querySelectorAll('[data-del-short]').forEach(b=>b.onclick=()=>deleteShortlist(b.dataset.delShort));
+ root.querySelectorAll('[data-apply-short]').forEach(b=>b.onclick=()=>{
+  const item=shortlist.find(x=>x.id===b.dataset.applyShort);if(!item)return;
+  applyStayToStop(stop.id,item);
+ });
+
+ const matchesCurrent=staysLastData&&staysLastData.city===stop.city&&staysLastData.checkin===stop.arrive&&staysLastData.checkout===stop.leave&&staysLastData.people===state.people;
+ if(!matchesCurrent&&!staysLoading)fetchStaysForCurrentStop(false);
+ else paintStaysResultsOnly();
+}
+
+function paintStaysResultsOnly(){
+ const box=$('staysResultsInner');if(!box)return;
+ const stop=activeStayStop();if(!stop)return;
+ if(staysLoading){
+  box.innerHTML='<div class="empty">A pesquisar hostels, apartamentos e hotéis em <strong>'+esc(stop.c.name)+'</strong> para '+esc(dateFmt(stop.arrive)+' – '+dateFmt(stop.leave))+'…</div>';
+  return;
+ }
+ const data=staysLastData;
+ if(!data||!Array.isArray(data.items)||!data.items.length){
+  box.innerHTML='<div class="empty">Sem resultados encontrados. Usa os botões Airbnb, Booking ou Hostelworld acima.</div>';
+  return;
+ }
+ const items=[...data.items];
+ if(staysSort==='price')items.sort((a,b)=>a.pricePerPersonNight-b.pricePerPersonNight);
+
+ box.innerHTML=
+  '<div class="stays-note"><span>'+esc(data.note||'')+'</span><span class="count-pill">'+(data.livePricing?'● Preços ao vivo':'Estimativas + Propriedades reais')+' · '+items.length+' opções</span></div>'+
+  '<div class="stays-grid">'+items.map((item,idx)=>{
+   const inShort=shortlist.some(s=>s.city===stop.city&&s.title.toLowerCase()===item.title.toLowerCase());
+   const isPicked=stop.stayPrice===item.pricePerPersonNight&&stop.stayName===item.title;
+   return '<article class="stay-card">'+
+    '<div class="stay-media '+esc(item.kind)+'">'+
+     (item.image?'<img src="'+esc(item.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'')+
+     '<div class="stay-media-badges">'+
+      '<span class="stay-type-pill">'+esc(item.badge||STAY_LABELS[item.kind]||'Alojamento')+'</span>'+
+      (item.rating?'<span class="stay-rating-pill">★ '+esc(item.rating)+(item.reviews?' ('+item.reviews+')':'')+'</span>':'<span class="stay-type-pill">'+(item.livePrice?'Ao vivo':'Agosto est.')+'</span>')+
+     '</div>'+
+    '</div>'+
+    '<div class="stay-body">'+
+     '<h3>'+esc(item.title)+'</h3>'+
+     '<div class="stay-hood">'+esc(item.neighborhood||stop.c.name)+'</div>'+
+     (item.amenities?.length?'<div class="stay-tags">'+item.amenities.map(a=>'<span>'+esc(a)+'</span>').join('')+'</div>':'')+
+     '<div class="stay-price-box">'+
+      '<div class="stay-price-main"><b>'+money(item.pricePerPersonNight)+'</b><small>/noite · pessoa</small></div>'+
+      '<div class="stay-price-sub">'+money(item.pricePerPersonNight*stop.nights)+'/pessoa<br>'+money(item.pricePerPersonNight*stop.nights*state.people)+' grupo</div>'+
+     '</div>'+
+     '<small>'+esc(item.unitsLabel||'')+'</small>'+
+     '<div class="stay-actions">'+
+      '<button type="button" class="btn '+(isPicked?'secondary':'primary')+'" data-use-result="'+idx+'">'+(isPicked?'✓ Aplicado':'Usar preço')+'</button>'+
+      '<button type="button" class="btn secondary" data-pin-result="'+idx+'">'+(inShort?'♥ Guardado':'Guardar')+'</button>'+
+      (item.url?'<a class="btn secondary" href="'+esc(item.url)+'" target="_blank" rel="noopener">Ver ↗</a>':'')+
+     '</div>'+
+    '</div>'+
+   '</article>';
+  }).join('')+'</div>';
+
+ box.querySelectorAll('[data-use-result]').forEach(b=>b.onclick=()=>{
+  const item=items[Number(b.dataset.useResult)];if(!item)return;
+  applyStayToStop(stop.id,item);
+ });
+ box.querySelectorAll('[data-pin-result]').forEach(b=>b.onclick=()=>{
+  const item=items[Number(b.dataset.pinResult)];if(!item)return;
+  saveToShortlist({
+   city:stop.city,
+   title:item.title,
+   kind:item.kind,
+   pricePerPersonNight:item.pricePerPersonNight,
+   totalGroupPrice:item.pricePerPersonNight*stop.nights*state.people,
+   unitsLabel:item.unitsLabel||'',
+   nights:stop.nights,
+   checkin:stop.arrive,
+   checkout:stop.leave,
+   rating:item.rating||null,
+   url:item.url||'',
+   image:item.image||'',
+   notes:item.neighborhood||''
+  });
+ });
+}
+
+function applyStayToStop(stopId,item){
+ change(()=>{
+  const t=state.stops.find(x=>x.id===stopId);
+  if(!t)return;
+  t.stayType=['hostel','airbnb','hotel'].includes(item.kind)?item.kind:'hostel';
+  t.stayPrice=Number(item.pricePerPersonNight);
+  t.stayName=String(item.title||'').slice(0,85);
+  t.stayUrl=String(item.url||'').slice(0,450);
+ },'Alojamento aplicado ao orçamento.');
+}
+
+async function saveToShortlist(entry){
+ const item={
+  id:uid(),
+  city:entry.city,
+  title:entry.title,
+  kind:entry.kind||'airbnb',
+  pricePerPersonNight:Math.round(Number(entry.pricePerPersonNight||40)*100)/100,
+  totalGroupPrice:Math.round(Number(entry.totalGroupPrice||0)),
+  unitsLabel:entry.unitsLabel||'',
+  nights:entry.nights||2,
+  checkin:entry.checkin||'',
+  checkout:entry.checkout||'',
+  rating:entry.rating||null,
+  url:entry.url||'',
+  image:entry.image||'',
+  notes:entry.notes||'',
+  addedBy:nickname,
+  votes:[nickname]
+ };
+ if(serverInfo.connected){
+  try{
+   const res=await fetch('/api/shortlist',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({item,author:nickname,clientId})
+   });
+   if(res.ok){
+    const data=await res.json();
+    serverInfo.revision=data.revision||serverInfo.revision;
+    shortlist=data.shortlist;
+    persist(false);render(false);toast('Guardado nos favoritos do grupo.');
+    return;
+   }
+  }catch{}
+ }
+ const idx=shortlist.findIndex(x=>x.city===item.city&&x.title.toLowerCase()===item.title.toLowerCase());
+ if(idx>=0)shortlist[idx]={...shortlist[idx],...item,id:shortlist[idx].id};
+ else shortlist.unshift(item);
+ persist(false);render(false);toast('Guardado nos favoritos.');
+}
+
+async function voteShortlist(id){
+ if(serverInfo.connected){
+  try{
+   const res=await fetch('/api/shortlist/vote',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id,author:nickname,clientId})
+   });
+   if(res.ok){
+    const data=await res.json();
+    serverInfo.revision=data.revision||serverInfo.revision;
+    shortlist=data.shortlist;
+    persist(false);render(false);return;
+   }
+  }catch{}
+ }
+ const t=shortlist.find(x=>x.id===id);if(!t)return;
+ t.votes=Array.isArray(t.votes)?t.votes:[];
+ if(t.votes.includes(nickname))t.votes=t.votes.filter(v=>v!==nickname);
+ else t.votes.push(nickname);
+ persist(false);render(false);
+}
+
+async function deleteShortlist(id){
+ if(serverInfo.connected){
+  try{
+   const res=await fetch('/api/shortlist/'+encodeURIComponent(id),{method:'DELETE'});
+   if(res.ok){
+    const data=await res.json();
+    serverInfo.revision=data.revision||serverInfo.revision;
+    shortlist=data.shortlist;
+    persist(false);render(false);toast('Favorito removido.');return;
+   }
+  }catch{}
+ }
+ shortlist=shortlist.filter(x=>x.id!==id);
+ persist(false);render(false);toast('Favorito removido.');
+}
+
+function manualStayDialog(defaultStop=null){
+ const stop=defaultStop||activeStayStop();
+ if(!stop){toast('Adiciona primeiro um destino ao roteiro.');return;}
+ openModal('Guardar link Airbnb / Booking / Hostel',stop.c.flag+' '+stop.c.name+' · '+dateFmt(stop.arrive)+' – '+dateFmt(stop.leave)+' ('+stop.nights+' noites · '+state.people+' pessoas)',
+  '<form id="manualStayForm" class="modal-pad modal-form">'+
+   '<label class="field">Paragem do roteiro<select name="stopId" id="msStop">'+model.stops.map((s,i)=>'<option value="'+esc(s.id)+'" '+(s.id===stop.id?'selected':'')+'>'+(i+1)+'. '+esc(s.c.flag+' '+s.c.name)+' ('+dateFmt(s.arrive)+' – '+dateFmt(s.leave)+')</option>').join('')+'</select></label>'+
+   '<div class="field-grid">'+
+    '<label class="field">Nome do alojamento<input type="text" name="title" maxlength="90" required placeholder="Ex.: Airbnb Bairro Judeu / Onefam"></label>'+
+    '<label class="field">Tipo<select name="kind"><option value="airbnb">Airbnb / Apartamento</option><option value="hostel">Hostel</option><option value="hotel">Hotel</option></select></label>'+
+   '</div>'+
+   '<label class="field">Link (Airbnb, Booking, Hostelworld…)<input type="url" name="url" placeholder="https://www.airbnb.pt/rooms/..."></label>'+
+   '<div class="field-grid">'+
+    '<label class="field">Preço total do grupo (€, estadia toda)<input type="number" name="totalGroup" id="msTotalGroup" min="0" max="500000" step="1" placeholder="Ex.: '+Math.round(stop.stayRate*stop.nights*state.people)+'"><small>Calcula automaticamente €/noite por pessoa.</small></label>'+
+    '<label class="field">Ou preço por pessoa / noite (€)<input type="number" name="perPersonNight" id="msPerNight" min="1" max="5000" step="0.5" required value="'+esc(stop.stayRate)+'"></label>'+
+   '</div>'+
+   '<label class="field">Notas (opcional)<input type="text" name="notes" maxlength="160" placeholder="Ex.: 2 apartamentos no mesmo prédio, cancelamento grátis"></label>'+
+   '<label class="check"><input type="checkbox" name="applyNow" checked> Aplicar já este preço ao orçamento desta paragem</label>'+
+   '<div class="modal-actions"><button type="submit" class="btn primary">Guardar alojamento</button></div>'+
+  '</form>');
+ const recalc=()=>{
+  const s=model.stops.find(x=>x.id===$('msStop').value)||stop;
+  const tg=Number($('msTotalGroup').value);
+  if(tg>0)$('msPerNight').value=String(Math.round((tg/(s.nights*state.people))*100)/100);
+ };
+ $('msTotalGroup').addEventListener('input',recalc);
+ $('msStop').addEventListener('change',recalc);
+ $('manualStayForm').onsubmit=async e=>{
+  e.preventDefault();
+  const f=new FormData(e.target);
+  const s=model.stops.find(x=>x.id===f.get('stopId'))||stop;
+  const rate=Number(f.get('perPersonNight'));
+  const entry={
+   city:s.city,
+   title:f.get('title'),
+   kind:f.get('kind'),
+   pricePerPersonNight:rate,
+   totalGroupPrice:Math.round(rate*s.nights*state.people),
+   nights:s.nights,
+   checkin:s.arrive,
+   checkout:s.leave,
+   url:f.get('url'),
+   notes:f.get('notes')
+  };
+  closeModal();
+  await saveToShortlist(entry);
+  if(f.has('applyNow'))applyStayToStop(s.id,entry);
+ };
+}
+
+/* ── Budget, Pass, Alerts & Dialogs ───────────────────────────────────────── */
 function renderBudget(){
  const factor=scope==='group'?state.people:1,total=model.total*factor,withMargin=model.withMargin*factor,target=state.budget*factor,remaining=target-withMargin;
+ const perDay=model.days?withMargin/model.days:0;
  document.querySelectorAll('[data-scope]').forEach(x=>x.classList.toggle('active',x.dataset.scope===scope));
  const costs=cats.map(([k,label,color])=>[label,model.categories[k]*factor,color]);
+ const maxCat=Math.max(1,...costs.map(r=>r[1]));
  $('budgetBody').innerHTML=
   '<div class="budget-inner">'+
-   '<small>Total estimado '+(scope==='group'?'para '+state.people+' pessoas':'por pessoa')+'</small>'+
-   '<div class="budget-big">'+money(withMargin)+'</div>'+
-   '<small class="tabular">'+money(total)+' antes da margem</small>'+
+   '<div class="budget-hero">'+
+    '<small>Total estimado '+(scope==='group'?'para '+state.people+' pessoas':'por pessoa')+'</small>'+
+    '<div class="budget-big-row"><div class="budget-big">'+money(withMargin)+'</div>'+(model.days?'<span class="per-day-pill">~'+money(perDay)+'/dia</span>':'')+'</div>'+
+    '<small class="tabular">'+money(total)+' antes da margem</small>'+
+   '</div>'+
    '<div class="stackbar" aria-label="Divisão do orçamento">'+costs.filter(r=>r[1]>0).map(([label,v,color])=>'<span title="'+esc(label+': '+money(v))+'" style="width:'+(v/Math.max(1,total)*100)+'%;background:'+color+'"></span>').join('')+'</div>'+
-   costs.map(([label,v,color])=>'<div class="budget-line"><span class="cat"><i class="dot" style="background:'+color+'"></i>'+esc(label)+'</span><strong>'+money(v)+'</strong></div>').join('')+
+   '<div class="budget-cats">'+
+    costs.map(([label,v,color])=>'<div class="budget-cat-row"><div class="budget-line"><span class="cat"><i class="dot" style="background:'+color+'"></i>'+esc(label)+'</span><strong>'+money(v)+'</strong></div><div class="cat-mini-bar"><span style="width:'+(v/maxCat*100)+'%;background:'+color+'"></span></div></div>').join('')+
+   '</div>'+
    '<div class="rule"></div>'+
    '<div class="budget-line"><span>Margem para imprevistos ('+state.margin+'%)</span><strong>'+money(withMargin-total)+'</strong></div>'+
    '<div class="budget-line"><strong>Total</strong><strong>'+money(withMargin)+'</strong></div>'+
@@ -230,7 +789,7 @@ function renderAlerts(){
  if(model.stops.some(t=>t.city==='budapest'&&t.arrive<'2027-08-15'&&t.leave>'2027-08-10'))warn('Budapeste coincide com o '+source('sziget','Sziget (10–14 agosto)')+'. Os alojamentos sobem muito.');
  if(model.stops.some(t=>t.city==='edinburgh'&&t.arrive.slice(5,7)==='08'))warn('Edimburgo tem forte procura de alojamentos em agosto (Fringe Festival).');
  if(model.visitingUK)info('Levar passaporte e confirmar '+source('eta','ETA britânica')+' se aplicável.');
- if(state.people>=10&&model.stops.length)info('Pedir cotação para quartos completos (10 ou 6+4 lugares) e reservas em grupo.');
+ if(state.people>=10&&model.stops.length)info('Pedir cotação para quartos completos (10 ou 6+4 lugares) ou comparar 2× Airbnbs no separador Alojamentos.');
  if(!items.length)items.push(['ok','Sem alertas neste roteiro. Confirmar preços e horários antes de reservar.']);
  $('alertsPanel').innerHTML='<h2>A verificar</h2><ul>'+items.map(([type,text])=>'<li class="'+type+'">'+SVG[type]+'<span>'+text+'</span></li>').join('')+'</ul>';
 }
@@ -262,7 +821,7 @@ function showAdd(){
 
 function addCity(id){
  closeModal();showPage('planner');
- change(()=>state.stops.push({id:uid(),city:id,nights:2,outings:null}),'Destino adicionado.');
+ change(()=>state.stops.push({id:uid(),city:id,nights:2,outings:null,stayType:'hostel',stayPrice:null,stayName:'',stayUrl:''}),'Destino adicionado.');
  const last=state.stops.at(-1);
  requestAnimationFrame(()=>$('stop-'+last.id)?.scrollIntoView({block:'center',behavior:'smooth'}));
 }
@@ -273,27 +832,43 @@ function priceFields(c){
 
 function editCity(id,stopId=null){
  const city=citiesFor(state)[id];if(!city)return;const c={...city,...state.rates[id]},v=stopId?model.stops.find(x=>x.id===stopId):null;
+ const rawStop=stopId?state.stops.find(x=>x.id===stopId):null;
  openModal('Custos · '+city.flag+' '+city.name,v?dateFmt(v.arrive)+' – '+dateFmt(v.leave)+' · '+v.nights+' noites':'Valores-padrão desta cidade no teu plano.',
-  '<form id="costForm" class="modal-pad modal-form"><div class="field-grid">'+priceFields(c)+'</div>'+
-  (v?'<label class="field">Número de saídas à noite<input name="outings" type="number" min="0" max="60" step="1" placeholder="Automático ('+v.outings+')" value="'+esc(state.stops.find(x=>x.id===stopId).outings??'')+'"><small>Deixa vazio para estimar pelo número de noites.</small></label>':'')+
-  '<div class="modal-note">Estes preços por pessoa aplicam-se a todas as estadias nesta cidade. Para um quarto privado, divide o valor total pelo número de ocupantes. '+(city.source?source(city.source,'Referência de alojamento')+' · '+source('daily','Guias de custos'):'Cidade adicionada manualmente.')+'</div>'+
+  '<form id="costForm" class="modal-pad modal-form">'+
+  (v?'<div class="field-grid"><label class="field">Modalidade de alojamento<select name="stayType"><option value="hostel" '+(v.stayType==='hostel'?'selected':'')+'>Hostel (dormitório / grupo)</option><option value="airbnb" '+(v.stayType==='airbnb'?'selected':'')+'>Airbnb / Apartamento</option><option value="hotel" '+(v.stayType==='hotel'?'selected':'')+'>Hotel 3★ (quartos duplos)</option></select></label><label class="field">Preço fixo alojamento (opcional, €/noite)<input name="stayPrice" type="number" min="0" max="5000" step="0.5" placeholder="Automático ('+v.stayOptions[v.stayType]+' €)" value="'+esc(rawStop?.stayPrice??'')+'"></label></div>':'')+
+  '<div class="field-grid">'+priceFields(c)+'</div>'+
+  (v?'<label class="field">Número de saídas à noite<input name="outings" type="number" min="0" max="60" step="1" placeholder="Automático ('+v.outings+')" value="'+esc(rawStop?.outings??'')+'"><small>Deixa vazio para estimar pelo número de noites.</small></label>':'')+
+  '<div class="modal-note">Estes preços por pessoa aplicam-se a esta cidade. Para comparar Airbnbs, Hostels e Hotéis nas datas exatas, abre o separador <b>Alojamentos</b>. '+(city.source?source(city.source,'Referência de alojamento')+' · '+source('daily','Guias de custos'):'Cidade adicionada manualmente.')+'</div>'+
   (v&&city.attractions.length?'<div><h3>Sugestões de visita</h3><ul style="padding-left:20px;margin:6px 0;color:var(--text-soft);font-size:13.5px">'+city.attractions.map(a=>'<li>'+esc(a)+'</li>').join('')+'</ul>'+(city.id==='paris'?'<p class="small">'+source('louvreg','Confirmar reserva para grupos no Louvre')+'</p>':'')+'</div>':'')+
-  '<div class="modal-actions"><button type="button" class="btn quiet" id="resetCity">Repor estimativas</button><button class="btn primary" type="submit">Aplicar preços</button></div></form>');
- $('costForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);change(()=>{state.rates[id]=Object.fromEntries(fields.map(([k])=>[k,Number(f.get(k))]));if(v)state.stops.find(x=>x.id===stopId).outings=f.get('outings')===''?null:Number(f.get('outings'))},'Preços atualizados.');closeModal()};
- $('resetCity').onclick=()=>{change(()=>{delete state.rates[id];if(v)state.stops.find(x=>x.id===stopId).outings=null},'Estimativas repostas.');closeModal()};
+  '<div class="modal-actions">'+(v?'<button type="button" class="btn secondary" id="openStaysFromEdit">Pesquisar alojamentos</button>':'')+'<button type="button" class="btn quiet" id="resetCity">Repor estimativas</button><button class="btn primary" type="submit">Aplicar preços</button></div></form>');
+ if($('openStaysFromEdit'))$('openStaysFromEdit').onclick=()=>{closeModal();showPage('stays',stopId);};
+ $('costForm').onsubmit=e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  change(()=>{
+   state.rates[id]=Object.fromEntries(fields.map(([k])=>[k,Number(f.get(k))]));
+   if(v){
+    const target=state.stops.find(x=>x.id===stopId);
+    target.outings=f.get('outings')===''?null:Number(f.get('outings'));
+    target.stayType=f.get('stayType')||'hostel';
+    target.stayPrice=f.get('stayPrice')===''?null:Number(f.get('stayPrice'));
+    if(target.stayPrice==null){target.stayName='';target.stayUrl='';}
+   }
+  },'Preços atualizados.');
+  closeModal();
+ };
+ $('resetCity').onclick=()=>{change(()=>{delete state.rates[id];if(v){const target=state.stops.find(x=>x.id===stopId);target.outings=null;target.stayType='hostel';target.stayPrice=null;target.stayName='';target.stayUrl='';}},'Estimativas repostas.');closeModal()};
 }
 
 function customDialog(addAfter=false){
- openModal('Criar cidade própria','Os preços serão utilizados nesta viagem e ficam guardados neste navegador.',
-  '<form id="customForm" class="modal-pad modal-form"><div class="field-grid"><label class="field">Cidade<input name="name" type="text" maxlength="55" placeholder="Ex.: Dresden" required></label><label class="field">País<input name="country" type="text" maxlength="55" placeholder="Ex.: Alemanha" required></label></div><div class="field-grid">'+priceFields({hostel:40,food:27,local:6,activity:8,night:28})+'</div><label class="field">Conectividade terrestre<select name="zone"><option value="continental">Continente europeu</option><option value="uk">Grã-Bretanha</option><option value="island">Ilha / acesso sobretudo por avião</option><option value="busonly">Principalmente autocarro (comboio limitado)</option></select></label><div class="field-grid"><label class="field">Latitude (opcional)<input type="number" step="any" name="lat" min="-85" max="85" placeholder="Ex.: 51.05"></label><label class="field">Longitude (opcional)<input type="number" step="any" name="lon" min="-180" max="180" placeholder="Ex.: 13.74"></label></div><div class="modal-note">Com as duas coordenadas, a cidade aparece no mapa e os trajetos recebem estimativas por distância. Sem coordenadas, usa uma ligação manual.</div><div class="modal-actions"><button class="btn primary">Criar'+(addAfter?' e adicionar':'')+'</button></div></form>');
+ openModal('Criar cidade própria','Os preços serão utilizados nesta viagem e ficam guardados.',
+  '<form id="customForm" class="modal-pad modal-form"><div class="field-grid"><label class="field">Cidade<input name="name" type="text" maxlength="55" placeholder="Ex.: Dresden" required></label><label class="field">País<input name="country" type="text" maxlength="55" placeholder="Ex.: Alemanha" required></label></div><div class="field-grid">'+priceFields({hostel:40,food:27,local:6,activity:8,night:28})+'</div><label class="field">Conectividade terrestre<select name="zone"><option value="continental">Continente europeu</option><option value="uk">Grã-Bretanha</option><option value="island">Ilha / acesso sobretudo por avião</option><option value="busonly">Principalmente autocarro (comboio limitado)</option></select></label><div class="field-grid"><label class="field">Latitude (opcional)<input type="number" step="any" name="lat" min="-85" max="85" placeholder="Ex.: 51.05"></label><label class="field">Longitude (opcional)<input type="number" step="any" name="lon" min="-180" max="180" placeholder="Ex.: 13.74"></label></div><div class="modal-note">Com as duas coordenadas, a cidade aparece no mapa e recebe pesquisa de alojamentos e estimativas por distância.</div><div class="modal-actions"><button class="btn primary">Criar'+(addAfter?' e adicionar':'')+'</button></div></form>');
  $('customForm').onsubmit=e=>{
   e.preventDefault();const f=new FormData(e.target),id='custom-'+uid(),lat=f.get('lat'),lon=f.get('lon');
   if((lat===''&&lon!=='')||(lon===''&&lat!=='')){toast('Introduz as duas coordenadas ou deixa ambas vazias.');return}
-  change(()=>{state.custom[id]={id,name:f.get('name'),country:f.get('country'),zone:f.get('zone'),lat:lat===''?null:Number(lat),lon:lon===''?null:Number(lon),...Object.fromEntries(fields.map(([k])=>[k,Number(f.get(k))]))};if(addAfter)state.stops.push({id:uid(),city:id,nights:2,outings:null})},'Cidade criada.');closeModal();
+  change(()=>{state.custom[id]={id,name:f.get('name'),country:f.get('country'),zone:f.get('zone'),lat:lat===''?null:Number(lat),lon:lon===''?null:Number(lon),...Object.fromEntries(fields.map(([k])=>[k,Number(f.get(k))]))};if(addAfter)state.stops.push({id:uid(),city:id,nights:2,outings:null,stayType:'hostel',stayPrice:null,stayName:'',stayUrl:''})},'Cidade criada.');closeModal();
  };
 }
 
-// Visual transport comparison cards inside legDialog
 function legDialog(k){
  const l=model.legs.find(x=>x.key===k);if(!l)return;
  let mode=l.requested;if(mode!=='auto'&&!l.opts.some(o=>o.mode===mode))mode='auto';
@@ -326,7 +901,7 @@ function legDialog(k){
     '<label class="field">Noites em trânsito<input type="number" name="nights" id="legNights" min="0" max="7" step="1" value="'+esc(l.edit.nights??'')+'"></label>'+
     '<label class="field" id="reservationField">Reserva com Interrail (€)<input type="number" name="reservation" id="legRes" min="0" max="500" step="0.01" value="'+esc(l.edit.reservation??'')+'"></label>'+
    '</div>'+
-   '<div class="modal-note">Deixa os campos vazios para usar as estimativas. Uma noite em trânsito aumenta a duração sem adicionar noite de hostel. Voo inclui bagagem e acessos definidos em Preferências.</div>'+
+   '<div class="modal-note">Deixa os campos vazios para usar as estimativas. Uma noite em trânsito aumenta a duração sem adicionar noite de alojamento. Voo inclui bagagem e acessos definidos em Preferências.</div>'+
    '<div class="modal-actions"><button class="btn quiet" type="button" id="resetLeg">Repor automático</button><button class="btn primary" type="submit">Aplicar ligação</button></div>'+
   '</form>');
 
@@ -373,17 +948,17 @@ function renderCatalog(){
  const city=Object.values(model.cities).filter(c=>norm(c.name+' '+c.country+' '+c.id).includes(q)).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
  const inRoute=new Set(state.stops.map(s=>s.city));
  $('catalogCount').textContent=city.length+' de '+Object.keys(model.cities).length+' cidades';
- $('catalogList').innerHTML='<table class="catalog-table"><thead><tr><th>Destino</th><th>Hostel/noite</th><th>Comida/dia</th><th>Local/dia</th><th>Visitas/dia</th><th>Noite/saída</th><th>Base diária*</th><th>Ações</th></tr></thead><tbody>'+
-  city.map(c=>{const v={...c,...state.rates[c.id]};return '<tr><td><strong>'+esc(c.flag+' '+c.name)+'</strong>'+(inRoute.has(c.id)?'<span class="in-route-pill">No roteiro</span>':'')+'<small>'+esc(c.country)+(state.rates[c.id]?' · editado':'')+'</small></td>'+fields.map(([k])=>'<td>'+money(v[k])+'</td>').join('')+'<td><b>'+money(v.hostel+v.food+v.local+v.activity)+'</b></td><td><div class="row" style="justify-content:flex-end"><button type="button" class="btn secondary" data-price-city="'+esc(c.id)+'">Editar</button><button type="button" class="btn primary" data-catalog-add="'+esc(c.id)+'" aria-label="Adicionar '+esc(c.name)+'">+</button></div></td></tr>'}).join('')+
-  '</tbody></table><p class="small" style="padding:12px 16px">* Hostel, refeições, transportes locais e atividades. Transportes interurbanos, saídas à noite e extras calculados à parte.</p>';
+ $('catalogList').innerHTML='<table class="catalog-table"><thead><tr><th>Destino</th><th>Hostel/noite</th><th>Airbnb/noite*</th><th>Comida/dia</th><th>Local/dia</th><th>Visitas/dia</th><th>Noite/saída</th><th>Base diária*</th><th>Ações</th></tr></thead><tbody>'+
+  city.map(c=>{const v={...c,...state.rates[c.id]},est=stayEstimatesFor(v);return '<tr><td><strong>'+esc(c.flag+' '+c.name)+'</strong>'+(inRoute.has(c.id)?'<span class="in-route-pill">No roteiro</span>':'')+'<small>'+esc(c.country)+(state.rates[c.id]?' · editado':'')+'</small></td><td>'+money(v.hostel)+'</td><td>'+money(est.airbnb)+'</td><td>'+money(v.food)+'</td><td>'+money(v.local)+'</td><td>'+money(v.activity)+'</td><td>'+money(v.night)+'</td><td><b>'+money(v.hostel+v.food+v.local+v.activity)+'</b></td><td><div class="row" style="justify-content:flex-end"><button type="button" class="btn secondary" data-price-city="'+esc(c.id)+'">Editar</button><button type="button" class="btn primary" data-catalog-add="'+esc(c.id)+'" aria-label="Adicionar '+esc(c.name)+'">+</button></div></td></tr>'}).join('')+
+  '</tbody></table><p class="small" style="padding:12px 16px">* Airbnb/noite estima apartamento dividido pelo grupo. Base diária soma hostel, refeições, transportes locais e atividades.</p>';
 }
 $('catalogSearch').oninput=renderCatalog;
 $('catalogList').onclick=e=>{const p=e.target.closest('[data-price-city]'),a=e.target.closest('[data-catalog-add]');if(p)editCity(p.dataset.priceCity);if(a)addCity(a.dataset.catalogAdd)};
 
 function saveDialog(){
  openModal('Guardar uma versão','Cria uma cópia do teu roteiro e das estimativas atuais.',
-  '<form id="saveForm" class="modal-pad modal-form"><label class="field">Nome do plano<input type="text" name="name" required maxlength="75" value="'+esc(state.name)+'"></label><div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. Guardado apenas neste dispositivo.</div><div class="modal-actions"><button class="btn primary">Guardar versão</button></div></form>');
- $('saveForm').onsubmit=e=>{e.preventDefault();const name=new FormData(e.target).get('name');saved.unshift({id:uid(),name,date:new Date().toISOString(),state:{...structuredClone(state),name}});saved=saved.slice(0,40);persist();closeModal();render();toast('Versão guardada.')};
+  '<form id="saveForm" class="modal-pad modal-form"><label class="field">Nome do plano<input type="text" name="name" required maxlength="75" value="'+esc(state.name)+'"></label><div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Guardado no servidor partilhado do grupo.':'Guardado neste dispositivo.')+'</div><div class="modal-actions"><button class="btn primary">Guardar versão</button></div></form>');
+ $('saveForm').onsubmit=e=>{e.preventDefault();const name=new FormData(e.target).get('name');saved.unshift({id:uid(),name,date:new Date().toISOString(),state:{...structuredClone(state),name}});saved=saved.slice(0,60);persist(true);closeModal();render(false);toast('Versão guardada.')};
 }
 
 function renderSaved(){
@@ -415,16 +990,16 @@ $('savedList').onclick=e=>{
  if(b.dataset.load){change(()=>state=normalize(found.state),'Plano carregado.');showPage('planner')}
  if(b.dataset.shareSaved)shareDialog(normalize(found.state));
  if(b.dataset.deleteSaved){
-  openModal('Eliminar versão',found.name,'<div class="modal-pad"><p class="muted">A versão guardada será removida deste navegador. O plano atual mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar versão</button></div></div>');
+  openModal('Eliminar versão',found.name,'<div class="modal-pad"><p class="muted">A versão guardada será removida. O plano atual mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar versão</button></div></div>');
   $('cancelDelete').onclick=closeModal;
-  $('confirmDelete').onclick=()=>{saved=saved.filter(x=>x.id!==id);closeModal();render();toast('Versão eliminada.')};
+  $('confirmDelete').onclick=()=>{saved=saved.filter(x=>x.id!==id);persist(true);closeModal();render(false);toast('Versão eliminada.')};
  }
 };
 
 function shareDialog(plan=state){
  const url=location.origin+location.pathname+'#plan='+encodePlan(plan);
  openModal('Partilhar este plano','Envia uma cópia do percurso para outras pessoas.',
-  '<div class="modal-pad modal-form"><label class="field">Link da versão atual<input type="text" id="shareUrl" class="share-link" readonly value="'+esc(url)+'"></label><button type="button" class="btn primary block" id="copyShare">Copiar link</button><div class="modal-note">O link inclui o estado atual do plano. Quem o abrir pode criar a sua versão editável, desde que tenha acesso ao site. As alterações não são sincronizadas entre dispositivos. Também podes exportar o orçamento para o Google Sheets.</div><button type="button" class="btn secondary" id="shareJSON">Descarregar plano JSON</button></div>');
+  '<div class="modal-pad modal-form"><label class="field">Link da versão atual<input type="text" id="shareUrl" class="share-link" readonly value="'+esc(url)+'"></label><button type="button" class="btn primary block" id="copyShare">Copiar link</button><div class="modal-note">'+(serverInfo.connected?'Como estás num servidor privado, quem abrir o endereço principal vê e edita o plano partilhado em tempo real. Este link <code>#plan=</code> serve para partilhar um instantâneo fixo.':'O link inclui o estado atual do plano. Quem o abrir pode criar a sua versão editável.')+'</div><button type="button" class="btn secondary" id="shareJSON">Descarregar plano JSON</button></div>');
  $('copyShare').onclick=async()=>{try{await navigator.clipboard.writeText(url);toast('Link copiado.')}catch{$('shareUrl').focus();$('shareUrl').select();try{if(document.execCommand('copy'))toast('Link copiado.');else toast('Selecionado. Usa Ctrl/Cmd+C.')}catch{toast('Selecionado. Usa Ctrl/Cmd+C.')}}};
  $('shareJSON').onclick=()=>download('viagem-europa.json',JSON.stringify(plan,null,2),'application/json');
 }
@@ -432,7 +1007,7 @@ function shareDialog(plan=state){
 function download(name,content,type){const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 function exportCSV(){
  const csvRow=r=>r.map(x=>'"'+String(x??'').replace(/"/g,'""')+'"').join(';');
- const rows=[['Plano',state.name],['Partida',state.date],['Fim',model.end],['Viajantes',state.people],['Dias',model.days],[],['Orçamento por categoria','Por pessoa (EUR)','Grupo (EUR)'],...cats.map(([k,name])=>[name,model.categories[k].toFixed(2),(model.categories[k]*state.people).toFixed(2)]),['Subtotal',model.total.toFixed(2),(model.total*state.people).toFixed(2)],['Margem em EUR',(model.withMargin-model.total).toFixed(2),((model.withMargin-model.total)*state.people).toFixed(2)],['Total',model.withMargin.toFixed(2),model.group.toFixed(2)],[],['Itinerário','Chegada','Saída','Noites','Custo estadia + despesas locais (EUR/pessoa)'],...model.stops.map(s=>[s.c.name,s.arrive,s.leave,s.nights,s.total.toFixed(2)]),[],['Ligações','Meio','Partida','Chegada','Horas','Bilhete','Bagagem e acessos','Total/pessoa','Tipo de estimativa'],...model.legs.map(l=>[l.a.name+' – '+l.b.name,MODE_LABELS[l.mode],l.depart,l.arrive,l.hours,l.price,l.extra,l.total,l.customPrice?'Manual':l.kind])];
+ const rows=[['Plano',state.name],['Partida',state.date],['Fim',model.end],['Viajantes',state.people],['Dias',model.days],[],['Orçamento por categoria','Por pessoa (EUR)','Grupo (EUR)'],...cats.map(([k,name])=>[name,model.categories[k].toFixed(2),(model.categories[k]*state.people).toFixed(2)]),['Subtotal',model.total.toFixed(2),(model.total*state.people).toFixed(2)],['Margem em EUR',(model.withMargin-model.total).toFixed(2),((model.withMargin-model.total)*state.people).toFixed(2)],['Total',model.withMargin.toFixed(2),model.group.toFixed(2)],[],['Itinerário','Chegada','Saída','Noites','Alojamento','EUR/noite','Custo estadia + despesas locais (EUR/pessoa)'],...model.stops.map(s=>[s.c.name,s.arrive,s.leave,s.nights,s.stayName||STAY_LABELS[s.stayType]||'Hostel',s.stayRate.toFixed(2),s.total.toFixed(2)]),[],['Ligações','Meio','Partida','Chegada','Horas','Bilhete','Bagagem e acessos','Total/pessoa','Tipo de estimativa'],...model.legs.map(l=>[l.a.name+' – '+l.b.name,MODE_LABELS[l.mode],l.depart,l.arrive,l.hours,l.price,l.extra,l.total,l.customPrice?'Manual':l.kind])];
  const cleaned=rows.map(r=>r.map(x=>typeof x==='string'&&/^[=+@-]/.test(x)?"'"+x:x));
  download('orcamento-europa.csv','\ufeff'+cleaned.map(csvRow).join('\r\n'),'text/csv;charset=utf-8');
 }
@@ -440,9 +1015,9 @@ function exportCSV(){
 function renderGuide(){
  const sources=Object.entries(SOURCES).filter(([k])=>['hostel','daily','group','cheap','london','paris','rail','eurostar','eurogroup','pbus','abus','lbus','btrain','ptrain','sleeper','flight','flix','pass','interrail','eta','sziget','health','louvreg','louvre','colosseum','british'].includes(k));
  $('guideBody').innerHTML=[
-  ['Metodologia','<p>O catálogo tem '+Object.keys(CITIES).length+' destinos e '+Object.keys(ROUTES).length+' combinações de corredor e modo com estimativas próprias. São valores por pessoa em euros, arredondados para planeamento do verão de 2027, apoiados em referências de 2026 e tarifas de grupo. Alojamento, alimentação, transportes locais, atividades e saídas são separados. As noites de hostel e as noites em trânsito determinam as datas.</p><p style="margin-top:8px">Para rotas sem referência, calcula-se a distância em linha reta, uma correção terrestre e custos por quilómetro. Voos têm uma provisão para bagagem e aeroportos. O modo automático equilibra tempo e custo segundo as Preferências. Não há pesquisa de horários, escalas ou cotações em tempo real.</p>'],
-  ['Orçamento e intervalos','<p>O total inclui a margem selecionada e o intervalo usa variações sobre o custo de cada categoria (hostels: 72–145% do valor-base; rotas modeladas: 60–175%). É uma gama ilustrativa, não uma previsão estatística. No preço de bilhete introduzido manualmente, o intervalo mantém esse valor fixo.</p><p style="margin-top:8px">A alimentação cobre todos os dias da viagem, incluindo dias de trânsito. As visitas cobrem as noites em cada cidade; transporte local inclui o último dia. Trata-se de uma aproximação.</p>'],
-  ['Reservar para 10 pessoas','<p>Peçam preço total de quartos exclusivos, por exemplo 10 camas no mesmo dormitório ou dois quartos de 6 e 4. Confirmem as taxas, roupa de cama, regras de grupo, caução e cancelamento. O preço por cama pode diferir do preço do quarto inteiro. Comparem com o '+source('group','catálogo Onefam')+'.</p><p style="margin-top:8px">O '+source('eurogroup','Eurostar aceita pedidos de grupo para dez passageiros pagantes')+'. Confiram com as operadoras a disponibilidade de dez lugares, bagagem e ligações.</p>'],
+  ['Metodologia','<p>O catálogo tem '+Object.keys(CITIES).length+' destinos e '+Object.keys(ROUTES).length+' combinações de corredor e modo com estimativas próprias. São valores por pessoa em euros, arredondados para planeamento do verão de 2027, apoiados em referências de 2026 e tarifas de grupo. No separador <b>Alojamentos</b> podes alternar cidade a cidade entre Hostel, Airbnb/Apartamento e Hotel 3★, ou pesquisar propriedades reais para as datas exatas.</p><p style="margin-top:8px">Para rotas sem referência, calcula-se a distância em linha reta, uma correção terrestre e custos por quilómetro. Voos têm uma provisão para bagagem e aeroportos.</p>'],
+  ['Orçamento e intervalos','<p>O total inclui a margem selecionada e o intervalo usa variações sobre o custo de cada categoria (alojamentos estimados: 72–145% do valor-base; alojamentos escolhidos com cotação: 95–108%; rotas modeladas: 60–175%). É uma gama ilustrativa, não uma previsão estatística.</p><p style="margin-top:8px">A alimentação cobre todos os dias da viagem, incluindo dias de trânsito. As visitas cobrem as noites em cada cidade; transporte local inclui o último dia.</p>'],
+  ['Hostels vs. Airbnb para 10 pessoas','<p>Em cidades reguladas (Londres, Paris, Amesterdão, Barcelona), apartamentos para 10 adultos juntos são raros — usa o botão <b>Airbnb · 2× Apts (5+5)</b> em Alojamentos para procurar dois apartamentos próximos, ou pede cotação de dormitório privado de 10 camas (ex.: '+source('group','catálogo Onefam')+').</p><p style="margin-top:8px">Na Europa Central e de Leste (Praga, Budapeste, Cracóvia, Split), dividir apartamentos grandes fica frequentemente ao mesmo preço ou abaixo de hostels.</p>'],
   ['Documentos, datas e descontos','<p>Confirmem '+source('uk','passaporte')+' e '+source('eta','ETA')+' para o Reino Unido. Levem o '+source('health','Cartão Europeu de Seguro de Doença')+' e verifiquem seguro de viagem.</p><ul><li>'+source('louvre','Louvre')+': menores de 26 anos residentes no EEE podem ter entrada gratuita; confirmem '+source('louvreg','condições para grupos')+'.</li><li>'+source('colosseum','Coliseu')+': tarifa reduzida jovem UE na modalidade indicada.</li><li>'+source('sziget','Sziget (10–14 de agosto de 2027)')+' pode aumentar a procura em Budapeste.</li></ul>'],
   ['Fontes de referência','<p style="margin-bottom:13px">Consultadas em dezembro de 2026. Não constituem propostas de reserva para agosto de 2027.</p><div class="source-list">'+sources.map(([k])=>source(k)).join('')+'</div>']
  ].map(([t,c],i)=>'<section class="panel guide-card '+(i===4?'wide':'')+'"><h2>'+t+'</h2>'+c+'</section>').join('');
@@ -450,6 +1025,8 @@ function renderGuide(){
 
 // Event bindings
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=e=>{e.preventDefault();showPage(b.dataset.page)});
+if($('serverBadge'))$('serverBadge').onclick=serverSettingsDialog;
+if($('addManualStay'))$('addManualStay').onclick=()=>manualStayDialog();
 $('tripName').addEventListener('input',e=>syncTitleSizer(e.target.value));
 $('tripName').onchange=e=>change(()=>state.name=e.target.value);
 $('editName').onclick=()=>{$('tripName').focus();$('tripName').select()};
@@ -480,10 +1057,10 @@ $('routeList').onclick=e=>{
  if(act==='up'||act==='down')change(()=>moveStop(state,id,act==='up'?-1:1));
  if(act==='remove')change(()=>{state.stops=state.stops.filter(x=>x.id!==id)},'Destino removido.');
  if(act==='details')editCity(t.city,t.id);
+ if(act==='stays')showPage('stays',t.id);
 };
 $('routeList').onchange=e=>{const id=e.target.dataset.nightInput;if(id){const t=state.stops.find(x=>x.id===id);if(t)change(()=>t.nights=e.target.value)}};
 
-// Sync stop card hover ↔ map marker highlight
 $('routeList').addEventListener('pointerover',e=>{
  const card=e.target.closest('[data-stop]');
  map?.setHover(card?card.dataset.stop:null);
@@ -503,5 +1080,6 @@ sorter=new RouteSorter($('routeList'),(id,target)=>{
  change(()=>{const [stop]=state.stops.splice(index,1);state.stops.splice(target,0,stop)},'Percurso reordenado.');
 });
 
-render();
+showPage(page);
 if(imported)toast('Plano partilhado importado. Podes editar a tua cópia.');
+initServerSync();

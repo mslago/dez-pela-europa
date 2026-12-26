@@ -185,12 +185,25 @@ export class RouteMap{
    const isConnected=hovered&&(fromKey===hovered||toKey===hovered);
    const [ax,ay]=xy(leg.a),[bx,by]=xy(leg.b),dist=Math.hypot(bx-ax,by-ay);
    const cx=(ax+bx)/2,cy=(ay+by)/2;
+   const curve=leg.mode==='flight'?Math.min(dist*.16,38):0;
+   const qx=cx-(by-ay)/Math.max(dist,1)*curve,qy=cy+(bx-ax)/Math.max(dist,1)*curve;
+   const strokeColor=palette[leg.mode]||palette.manual;
    ctx.save();
-   ctx.globalAlpha=hovered?(isConnected?1:0.32):1;
+   ctx.globalAlpha=hovered?(isConnected?1:0.3):1;
    ctx.lineCap='round';ctx.lineJoin='round';
-   const path=()=>{ctx.beginPath();ctx.moveTo(ax,ay);if(leg.mode==='flight'){let k=Math.min(dist*.16,38);ctx.quadraticCurveTo(cx-(by-ay)/Math.max(dist,1)*k,cy+(bx-ax)/Math.max(dist,1)*k,bx,by)}else ctx.lineTo(bx,by)};
-   path();ctx.setLineDash([]);ctx.strokeStyle=dark?'#0c131a':'#ffffff';ctx.lineWidth=isConnected?7:5.5;ctx.stroke();
-   path();ctx.strokeStyle=palette[leg.mode]||palette.manual;ctx.lineWidth=isConnected?3.6:2.8;ctx.setLineDash(leg.mode==='rail'?[]:leg.mode==='flight'?[6,5]:[3,4]);ctx.stroke();ctx.setLineDash([]);
+   const path=()=>{ctx.beginPath();ctx.moveTo(ax,ay);if(curve)ctx.quadraticCurveTo(qx,qy,bx,by);else ctx.lineTo(bx,by)};
+   path();ctx.setLineDash([]);ctx.strokeStyle=dark?'rgba(11,17,23,.88)':'rgba(255,255,255,.92)';ctx.lineWidth=isConnected?7:5.5;ctx.stroke();
+   path();ctx.strokeStyle=strokeColor;ctx.lineWidth=isConnected?3.5:2.7;ctx.setLineDash(leg.mode==='rail'?[]:leg.mode==='flight'?[6,5]:[3,4]);ctx.stroke();ctx.setLineDash([]);
+   // Directional midpoint chevron when points are far enough apart
+   if(dist>52){
+    const mx=curve?0.25*ax+0.5*qx+0.25*bx:cx;
+    const my=curve?0.25*ay+0.5*qy+0.25*by:cy;
+    const angle=Math.atan2(by-ay,bx-ax);
+    ctx.translate(mx,my);ctx.rotate(angle);
+    ctx.beginPath();ctx.moveTo(-4,-4);ctx.lineTo(3,0);ctx.lineTo(-4,4);
+    ctx.strokeStyle=dark?'#0b1117':'#ffffff';ctx.lineWidth=3.6;ctx.stroke();
+    ctx.strokeStyle=strokeColor;ctx.lineWidth=2;ctx.stroke();
+   }
    ctx.restore();
   }
   const pts=[];
@@ -209,11 +222,15 @@ export class RouteMap{
    if(pos||isHov){
     const [x,y]=pos||[clamp(p.x+14,4,w-width-4),clamp(p.y-26,4,h-27)];
     labels.push({x,y,w:width,h:23});
-    ctx.fillStyle=isHov?(dark?'#ff7d54':'#d4532b'):(dark?'rgba(19,29,39,.94)':'rgba(255,255,255,.95)');
-    ctx.beginPath();ctx.roundRect(x,y,width,23,6);ctx.fill();
-    ctx.strokeStyle=isHov?(dark?'#ff9c7a':'#b9431f'):(dark?'#334555':'#ddd6c9');
+    ctx.save();
+    ctx.shadowColor=dark?'rgba(0,0,0,.45)':'rgba(20,33,45,.14)';
+    ctx.shadowBlur=8;ctx.shadowOffsetY=2;
+    ctx.fillStyle=isHov?(dark?'#ff7e55':'#d8552b'):(dark?'rgba(19,29,39,.94)':'rgba(255,255,255,.96)');
+    ctx.beginPath();ctx.roundRect(x,y,width,23,7);ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle=isHov?(dark?'#ff9d7a':'#bc431d'):(dark?'#334555':'#ddd5c7');
     ctx.lineWidth=1;ctx.stroke();
-    ctx.fillStyle=isHov?(dark?'#1a0d08':'#fff'):(dark?'#f0ede6':'#14222e');
+    ctx.fillStyle=isHov?(dark?'#1c0b05':'#fff'):(dark?'#f2efe9':'#14212d');
     ctx.fillText(label,x+8,y+11.5);
    }
   }
@@ -221,15 +238,19 @@ export class RouteMap{
    const isHov=p.id&&p.id===hovered;
    if(isHov){
     ctx.beginPath();ctx.arc(p.x,p.y,21,0,Math.PI*2);
-    ctx.fillStyle=dark?'rgba(255,125,84,.28)':'rgba(212,83,43,.22)';ctx.fill();
+    ctx.fillStyle=dark?'rgba(255,126,85,.28)':'rgba(216,85,43,.22)';ctx.fill();
    }
+   ctx.save();
+   ctx.shadowColor=dark?'rgba(0,0,0,.5)':'rgba(20,33,45,.22)';
+   ctx.shadowBlur=6;ctx.shadowOffsetY=2;
    ctx.beginPath();ctx.arc(p.x,p.y,isHov?13.5:11.5,0,Math.PI*2);
-   ctx.fillStyle=isHov?(dark?'#ff7d54':'#d4532b'):p.id?(dark?'#1f3344':'#14222e'):(dark?'#2dd4bf':'#0f766e');
+   ctx.fillStyle=isHov?(dark?'#ff7e55':'#d8552b'):p.id?(dark?'#203446':'#14212d'):(dark?'#4fd1c5':'#0f766e');
    ctx.fill();
-   ctx.strokeStyle=dark?'#0c131a':'#fff';ctx.lineWidth=isHov?2.5:2;ctx.stroke();
+   ctx.restore();
+   ctx.strokeStyle=dark?'#0b1117':'#fff';ctx.lineWidth=isHov?2.5:2;ctx.stroke();
    ctx.font='800 '+(isHov?'12':'11')+'px "Plus Jakarta Sans",system-ui,sans-serif';
    ctx.textAlign='center';ctx.textBaseline='middle';
-   ctx.fillStyle=isHov?(dark?'#1a0d08':'#fff'):p.id?'#fff':(dark?'#072622':'#fff');
+   ctx.fillStyle=isHov?(dark?'#1c0b05':'#fff'):p.id?'#fff':(dark?'#072622':'#fff');
    ctx.fillText(p.num,p.x,p.y+.5);ctx.textAlign='left';
   }
   this.updateStatus();
