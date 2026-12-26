@@ -485,6 +485,7 @@ function buildFallbackTemplates({ cityObj, name, country, checkin, checkout, nig
 export function createAppServer({
  dataDir = process.env.DATA_DIR || path.join(__dirname, 'data'),
  serpApiKey = process.env.SERPAPI_KEY || '',
+ googleMapsBrowserKey = process.env.GOOGLE_MAPS_BROWSER_KEY || '',
  groupPassword = process.env.GROUP_PASSWORD || '',
  fetchImpl = globalThis.fetch
 } = {}) {
@@ -783,6 +784,7 @@ export function createAppServer({
      authRequired,
      authenticated: true,
      livePricing: Boolean(serpApiKey),
+     googleMapsBrowserKey: String(googleMapsBrowserKey).trim(),
      provider: serpApiKey ? 'serpapi_google_hotels' : 'osm_overpass',
      revision: s.revision,
      updatedAt: s.updatedAt,
@@ -1006,4 +1008,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   console.log(`Proteção por palavra-passe: ${authNote}`);
  });
 }
+
 

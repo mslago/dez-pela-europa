@@ -1,5 +1,8 @@
+import {loadGoogleMaps,GoogleRouteMap} from './google-map.js';
 const clamp=(v,l,h)=>Math.max(l,Math.min(h,v));
 const world=256;
+export const MIN_ZOOM=1,MAX_ZOOM=18;
+export const zoomAt=(center,zoom,next,offset=[0,0])=>{const z=clamp(next,MIN_ZOOM,MAX_ZOOM),factor=2**(z-zoom);return {zoom:z,center:center.map((v,i)=>(v+offset[i])*factor-offset[i])};};
 export const VECTOR_STYLES={light:'https://tiles.openfreemap.org/styles/positron',dark:'https://tiles.openfreemap.org/styles/dark'};
 const MAPLIBRE_URL='https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl';
 const providerLinks='<a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · <a href="https://openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>';
@@ -33,32 +36,55 @@ const MINUS_SVG='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" str
 export class RouteMap{
  constructor(root,onStop,onHover){
   this.root=root;this.onStop=onStop;this.onHover=onHover||null;this.zoom=3;this.center=[0,0];this.signature='';this.drag=null;this.markers=[];this.tiles=new Map();this.hoverId=null;this.canvasHover=null;
-  root.innerHTML='<div class="map-grid"></div><div class="tiles" aria-hidden="true"></div><div class="vector-map" aria-hidden="true"></div><canvas aria-hidden="true"></canvas><div class="map-ctl"><button type="button" aria-label="Aproximar mapa" title="Aproximar" data-map="in">'+PLUS_SVG+'</button><button type="button" aria-label="Afastar mapa" title="Afastar" data-map="out">'+MINUS_SVG+'</button><button type="button" aria-label="Ajustar ao percurso" title="Ajustar ao percurso" data-map="fit">'+FIT_SVG+'</button></div><button type="button" class="map-base-toggle" aria-label="Alternar estilo do mapa" aria-pressed="false" title="Alternar entre mapa vetorial e clássico">Vetorial</button><div class="map-status"></div><div class="map-attribution">'+osmLink+'</div>';
-  this.canvas=root.querySelector('canvas');this.tileRoot=root.querySelector('.tiles');this.status=root.querySelector('.map-status');this.vectorRoot=root.querySelector('.vector-map');this.attribution=root.querySelector('.map-attribution');
-  this.vectorReady=false;this.vectorAttempted=false;this.vectorGeneration=0;this.classicMode=false;try{this.classicMode=localStorage.getItem('dez-europa-map-base')==='classic'}catch{};this.theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
+  root.innerHTML='<div class="map-grid"></div><div class="tiles" aria-hidden="true"></div><div class="vector-map" aria-hidden="true"></div><div class="google-map" aria-label="Google Maps"></div><canvas aria-hidden="true"></canvas><div class="map-ctl"><button type="button" aria-label="Aproximar mapa" title="Aproximar" data-map="in">'+PLUS_SVG+'</button><button type="button" aria-label="Afastar mapa" title="Afastar" data-map="out">'+MINUS_SVG+'</button><button type="button" aria-label="Ajustar ao percurso" title="Ajustar ao percurso" data-map="fit">'+FIT_SVG+'</button></div><button type="button" class="map-base-toggle" aria-label="Alternar estilo do mapa" aria-pressed="false" title="Alternar entre mapa vetorial e clássico">Vetorial</button><div class="map-status"></div><div class="map-attribution">'+osmLink+'</div>';
+  this.canvas=root.querySelector('canvas');this.tileRoot=root.querySelector('.tiles');this.status=root.querySelector('.map-status');this.vectorRoot=root.querySelector('.vector-map');this.attribution=root.querySelector('.map-attribution');this.googleRoot=root.querySelector('.google-map');this.googleKey='';this.googleReady=false;this.googleAttempted=false;this.googleGeneration=0;this.google=null;this.googleFailed=false;this.googleMode=false;this.pointers=new Map();this.wheelDelta=0;this.needsFit=true;
+  this.vectorReady=false;this.vectorAttempted=false;this.vectorGeneration=0;this.basePref='';this.classicMode=false;try{this.basePref=localStorage.getItem('dez-europa-map-base')||'';this.classicMode=this.basePref==='classic';}catch{};this.theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
   this.baseToggle=root.querySelector('.map-base-toggle');this.baseToggle.onclick=()=>this.toggleBase();this.updateBaseToggle();
   root.querySelectorAll('[data-map]').forEach(b=>b.onclick=()=>b.dataset.map==='fit'?this.fit():this.changeZoom(b.dataset.map==='in'?1:-1));
   const hitMarker=e=>{const xy=this.canvas.getBoundingClientRect(),x=e.clientX-xy.left,y=e.clientY-xy.top;return this.markers.find(m=>m.id&&Math.hypot(m.x-x,m.y-y)<18)||null;};
-  this.canvas.addEventListener('pointerdown',e=>{this.drag={x:e.clientX,y:e.clientY,center:[...this.center],moved:false};this.canvas.setPointerCapture(e.pointerId)});
+  this.canvas.addEventListener('pointerdown',e=>{
+   this.pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});this.canvas.setPointerCapture(e.pointerId);
+   if(this.pointers.size===2){this.pinch={distance:this.pinchDistance()};this.drag=null;this.canvasHover=null;return;}
+   if(this.pointers.size===1)this.drag={x:e.clientX,y:e.clientY,center:[...this.center],moved:false};
+  });
   this.canvas.addEventListener('pointermove',e=>{
+   if(this.pointers.has(e.pointerId))this.pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+   if(this.pinch&&this.pointers.size===2){
+    const dist=this.pinchDistance(),ratio=dist/Math.max(1,this.pinch.distance);
+    if(ratio>1.45||ratio<.69){const points=[...this.pointers.values()],x=(points[0].x+points[1].x)/2,y=(points[0].y+points[1].y)/2;this.changeZoom(ratio>1?1:-1,x,y);this.pinch.distance=dist;}
+    return;
+   }
    if(this.drag){
     const dx=e.clientX-this.drag.x,dy=e.clientY-this.drag.y;
     if(Math.abs(dx)+Math.abs(dy)>5)this.drag.moved=true;
     if(this.drag.moved){this.center=[this.drag.center[0]-dx,this.drag.center[1]-dy];this.paint()}
     return;
    }
-   const hit=hitMarker(e);
-   const next=hit?.id||null;
+   if(this.pointers.size)return;
+   const hit=hitMarker(e),next=hit?.id||null;
    this.canvas.style.cursor=next?'pointer':'';
    if(next!==this.canvasHover){this.canvasHover=next;this.hoverId=next;this.paint();this.onHover?.(next);}
   });
   this.canvas.addEventListener('pointerleave',()=>{
    if(this.canvasHover){this.canvasHover=null;this.hoverId=null;this.canvas.style.cursor='';this.paint();this.onHover?.(null);}
   });
-  this.canvas.addEventListener('pointerup',e=>{if(!this.drag)return;if(!this.drag.moved){const m=hitMarker(e);if(m)this.onStop(m.id)}this.drag=null});
-  this.canvas.addEventListener('pointercancel',()=>this.drag=null);
-  new ResizeObserver(()=>{if(this.model)this.fit()}).observe(root);
+  const endPointer=(e,cancelled=false)=>{
+   const pinched=!!this.pinch;this.pointers.delete(e.pointerId);
+   if(!cancelled&&!pinched&&this.drag&&!this.drag.moved){const m=hitMarker(e);if(m)this.onStop(m.id);}
+   this.drag=null;if(!this.pointers.size)this.pinch=null;
+  };
+  this.canvas.addEventListener('pointerup',e=>endPointer(e));
+  this.canvas.addEventListener('pointercancel',e=>endPointer(e,true));
+  this.canvas.addEventListener('lostpointercapture',e=>{if(this.pointers.has(e.pointerId))endPointer(e,true);});
+  this.canvas.addEventListener('wheel',e=>{
+   e.preventDefault();const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?100:1);
+   this.wheelDelta+=delta;const threshold=e.ctrlKey?20:55;
+   if(Math.abs(this.wheelDelta)>=threshold){this.changeZoom(this.wheelDelta<0?1:-1,e.clientX,e.clientY);this.wheelDelta=0;}
+  },{passive:false});
+  this.canvas.addEventListener('dblclick',e=>{e.preventDefault();this.changeZoom(1,e.clientX,e.clientY);});
+  new ResizeObserver(()=>{if(this.model){if(this.needsFit)this.fit();else this.paint();}}).observe(root);
  }
+ pinchDistance(){const [a,b]=this.pointers.values();return a&&b?Math.hypot(a.x-b.x,a.y-b.y):0;}
  setHover(id){
   const next=id||null;
   if(this.hoverId===next)return;
@@ -69,24 +95,29 @@ export class RouteMap{
   this.model=model;this.state=state;
   this.origin=model.cities[state.origin];
   let sig=[state.origin,state.roundTrip,...model.stops.map(x=>x.city),...model.stops.map(x=>[x.c.lat,x.c.lon])].join('|');
-  if(this.signature!==sig){this.signature=sig;this.fit()}else this.paint();
+  if(this.signature!==sig){this.signature=sig;this.needsFit=true;this.fit()}else this.paint();
  }
  coords(){return [this.origin,...(this.model?.stops??[]).map(t=>t.c)].filter(c=>c&&c.lat!=null&&c.lon!=null);}
  fit(){
-  if(!this.model)return;const coords=this.coords(),w=this.root.clientWidth,h=this.root.clientHeight;if(!w||!h)return;
+  if(!this.model)return;const coords=this.coords(),w=this.root.clientWidth,h=this.root.clientHeight;if(!w||!h){this.needsFit=true;return;}this.needsFit=false;
   if(!coords.length){this.zoom=3;this.center=point({lat:47,lon:12},3);this.paint();return}
   let bounds=z=>{let p=coords.map(c=>point(c,z));return [Math.min(...p.map(a=>a[0])),Math.max(...p.map(a=>a[0])),Math.min(...p.map(a=>a[1])),Math.max(...p.map(a=>a[1]))];};
   let z=8;while(z>1){let [l,r,t,b]=bounds(z);if(r-l<w-120&&b-t<h-84)break;z--;}
   this.zoom=z;let [l,r,t,b]=bounds(z);this.center=[(l+r)/2,(t+b)/2];this.paint();
  }
  updateBaseToggle(){
+  if(this.googleMode){this.baseToggle.textContent='Base: Google Maps';this.baseToggle.title='Mudar para OpenFreeMap ou OpenStreetMap';this.baseToggle.setAttribute('aria-pressed','true');return;}
   this.baseToggle.textContent=this.classicMode?'Base: Clássica':'Base: Vetorial';
   this.baseToggle.setAttribute('aria-pressed',String(this.classicMode));
   this.baseToggle.title=this.classicMode?'Mudar para mapa vetorial moderno':'Mudar para mapa clássico (OpenStreetMap)';
  }
  toggleBase(){
-  this.classicMode=!this.classicMode;
-  try{localStorage.setItem('dez-europa-map-base',this.classicMode?'classic':'auto')}catch{}
+  if(this.googleKey&&!this.googleFailed){
+   if(this.googleMode){this.googleMode=false;this.classicMode=false;this.resetGoogle();}
+   else if(!this.classicMode){this.classicMode=true;}
+   else{this.classicMode=false;this.googleMode=true;}
+  }else this.classicMode=!this.classicMode;
+  this.basePref=this.googleMode?'google':this.classicMode?'classic':'vector';try{localStorage.setItem('dez-europa-map-base',this.basePref)}catch{}
   this.updateBaseToggle();this.resetVector();this.paint();
  }
  setTheme(theme){
@@ -155,12 +186,48 @@ export class RouteMap{
   const key=this.center.join(',')+':'+this.zoom;
   if(key!==this.vectorCameraKey){this.showVector(false);this.vectorCameraKey=key;this.vector.jumpTo(vectorCamera(this.center,this.zoom));}
  }
- changeZoom(v){let z=clamp(this.zoom+v,1,9),scale=2**(z-this.zoom);this.center=this.center.map(x=>x*scale);this.zoom=z;this.paint();}
+ configureGoogle(key){
+  key=typeof key==='string'?key.trim():'';if(key===this.googleKey)return;
+  this.resetGoogle();this.googleKey=key;this.googleFailed=false;this.googleMode=!!key&&this.basePref!=='classic'&&this.basePref!=='vector';
+  this.updateBaseToggle();this.paint();
+ }
+ resetGoogle(){
+  this.googleGeneration++;clearTimeout(this.googleTimer);this.google?.destroy();this.google=null;this.googleAttempted=false;this.googleReady=false;this.googleCameraKey=null;this.root.classList.remove('google-ready');this.googleRoot.replaceChildren();
+ }
+ async initGoogle(){
+  if(!this.googleKey||this.googleAttempted)return;
+  this.googleAttempted=true;const generation=++this.googleGeneration;
+  const active=()=>generation===this.googleGeneration;
+  const fallback=()=>{if(!active())return;this.resetGoogle();this.googleFailed=true;this.googleMode=false;this.updateBaseToggle();this.paint();};
+  this.googleTimer=setTimeout(fallback,26000);
+  try{
+   const sdk=await loadGoogleMaps(this.googleKey,fallback);if(!active())return;
+   this.google=new GoogleRouteMap(this.googleRoot,sdk,vectorCamera(this.center,this.zoom),{
+    onCamera:(c,z)=>{if(!active()||!this.googleReady||!Number.isFinite(z))return;this.zoom=clamp(Math.round(z),MIN_ZOOM,MAX_ZOOM);this.center=point(c,this.zoom);this.googleCameraKey=this.center.join(',')+':'+this.zoom;},
+    onReady:()=>{if(!active())return;clearTimeout(this.googleTimer);if(!this.googleReady){this.googleReady=true;this.root.classList.add('google-ready');this.resetVector();for(const tile of this.tiles.values())tile.remove();this.tiles.clear();}this.paint();},
+    onStop:id=>this.onStop(id),
+    onHover:id=>{this.hoverId=id;this.paint();this.onHover?.(id);}
+   });
+   this.syncGoogle();
+  }catch{fallback();}
+ }
+ syncGoogle(){
+  if(!this.google)return;
+  const key=this.center.join(',')+':'+this.zoom;
+  if(key!==this.googleCameraKey){this.googleCameraKey=key;const camera=vectorCamera(this.center,this.zoom);this.google.camera(camera.center,this.zoom);}
+  this.google.set(this.model,this.origin,this.hoverId);
+ }
+ changeZoom(v,x,y){
+  const r=this.root.getBoundingClientRect(),offset=x==null?[0,0]:[x-r.left-r.width/2,y-r.top-r.height/2];
+  const next=zoomAt(this.center,this.zoom,this.zoom+v,offset);this.center=next.center;this.zoom=next.zoom;this.paint();
+ }
  paint(){
   if(!this.model)return;const w=this.root.clientWidth,h=this.root.clientHeight;if(!w||!h)return;
   const n=2**this.zoom,extent=world*n;
   this.center[0]=clamp(this.center[0],0,extent);this.center[1]=clamp(this.center[1],0,extent);
   const x0=this.center[0]-w/2,y0=this.center[1]-h/2;
+  if(this.googleMode&&!this.googleAttempted)this.initGoogle();
+  if(this.googleMode){this.syncGoogle();if(this.googleReady){this.updateStatus();return;}}
   if(!this.classicMode&&!this.vectorAttempted)this.initVector();
   this.syncVector();
   const visible=new Set();
@@ -259,8 +326,9 @@ export class RouteMap{
   if(!this.model)return;
   const missing=this.model.stops.filter(s=>s.c.lat==null||s.c.lon==null).length;
   const tiles=[...this.tiles.values()];
-  const noMap=!this.vectorReady&&tiles.length>0&&tiles.every(im=>im.classList.contains('tile-error'));
-  this.status.textContent=[noMap?'Base cartográfica indisponível · vista esquemática':null,missing?missing+' destino(s) sem coordenadas':null].filter(Boolean).join(' · ');
+  const noMap=!this.googleReady&&!this.vectorReady&&tiles.length>0&&tiles.every(im=>im.classList.contains('tile-error'));
+  this.status.textContent=[this.googleFailed?'Google Maps indisponível · base alternativa':null,noMap?'Base cartográfica indisponível · vista esquemática':null,missing?missing+' destino(s) sem coordenadas':null].filter(Boolean).join(' · ');
  }
 }
 export const MAP_COLORS=COLORS;
+
