@@ -47,6 +47,7 @@ const safeUrl = u => {
  return /^https?:\/\//i.test(s) ? s : '';
 };
 const clampNum = (v, min, max, d) => {
+ if (v === null || v === undefined || v === '') return d;
  const n = Number(v);
  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
 };
@@ -187,6 +188,7 @@ function normalizeShortlistItem(raw, authorFallback = 'Grupo') {
   pricePerPersonNight,
   totalGroupPrice,
   unitsLabel: clean(raw.unitsLabel, 65),
+  people: raw.people == null ? null : Math.round(clampNum(raw.people, 1, 100, 10)),
   nights,
   checkin: /^\d{4}-\d{2}-\d{2}$/.test(raw.checkin || '') ? raw.checkin : '',
   checkout: /^\d{4}-\d{2}-\d{2}$/.test(raw.checkout || '') ? raw.checkout : '',
@@ -213,7 +215,7 @@ async function fetchSerpApiStays({ serpApiKey, fetchImpl, cityObj, name, country
   if (mode === 'airbnb') {
    url.searchParams.set('q', `${name} ${country}`);
    url.searchParams.set('vacation_rentals', 'true');
-   const unitGuests = split ? Math.max(1, Math.ceil(people / 2)) : Math.min(10, people);
+   const unitGuests = Math.min(10, split ? Math.max(1, Math.ceil(people / 2)) : people);
    url.searchParams.set('adults', String(unitGuests));
   } else if (mode === 'hostel') {
    url.searchParams.set('q', `hostels in ${name} ${country}`);
@@ -236,15 +238,16 @@ async function fetchSerpApiStays({ serpApiKey, fetchImpl, cityObj, name, country
    let pricePerPersonNight;
    let unitsLabel;
    if (mode === 'airbnb') {
-    const units = split ? 2 : (people > 10 ? Math.ceil(people / 8) : 1);
-    pricePerPersonNight = unitRate ? Math.max(10, Math.round((unitRate * units) / people)) : est.airbnb;
+    const unitGuests = Math.min(10, split ? Math.max(1, Math.ceil(people / 2)) : people);
+    const units = Math.ceil(people / unitGuests);
+    pricePerPersonNight = unitRate ? Math.round((unitRate * units / people) * 100) / 100 : est.airbnb;
     unitsLabel = units > 1 ? `${units} apartamentos (${Math.ceil(people / units)} pess./unid.)` : `1 alojamento inteiro (${people} pess.)`;
    } else if (mode === 'hostel') {
-    pricePerPersonNight = unitRate ? Math.max(10, Math.round(unitRate / 2)) : est.hostel;
+    pricePerPersonNight = unitRate ? Math.round(unitRate / 2 * 100) / 100 : est.hostel;
     unitsLabel = `Dormitório / camas para ${people} pess.`;
    } else {
     const rooms = Math.max(1, Math.ceil(people / 2));
-    pricePerPersonNight = unitRate ? Math.max(14, Math.round((unitRate * rooms) / people)) : est.hotel;
+    pricePerPersonNight = unitRate ? Math.round((unitRate * rooms / people) * 100) / 100 : est.hotel;
     unitsLabel = `${rooms} quarto${rooms > 1 ? 's' : ''} duplo${rooms > 1 ? 's' : ''}`;
    }
    const thumb = p.images?.[0]?.thumbnail || p.images?.[0]?.original_image || '';
@@ -264,7 +267,10 @@ async function fetchSerpApiStays({ serpApiKey, fetchImpl, cityObj, name, country
     totalGroupPrice: Math.round(pricePerPersonNight * nights * people),
     unitsLabel,
     livePrice: unitRate != null,
-    sourceLabel: 'Google Hotels · Ao vivo',
+    sourceLabel: unitRate != null ? 'Google Hotels · Preço observado' : 'Estimativa',
+    priceBasis: unitRate == null ? 'Estimativa do catálogo (sem preço do fornecedor)' : mode === 'airbnb'
+     ? 'Pesquisa para '+Math.min(10, split ? Math.max(1, Math.ceil(people / 2)) : people)+' hóspedes por unidade; número de unidades e taxas por confirmar.'
+     : 'Pesquisa para 2 hóspedes; extrapolada para '+people+' pessoas. Camas/quartos e taxas por confirmar.',
     url: safeUrl(p.link) || buildPropertyFallbackUrl({ title: p.name, name, country, checkin, checkout, people, kind: mode, split })
    };
   });
@@ -379,9 +385,9 @@ async function fetchOverpassStays({ fetchImpl, cityObj, name, country, lat, lon,
   if (tags.internet_access && tags.internet_access !== 'no') amenities.push('Wi-Fi');
   if (tags.breakfast && tags.breakfast !== 'no') amenities.push('Pequeno-almoço');
   if (tags.air_conditioning === 'yes') amenities.push('Ar condicionado');
-  if (tags.kitchen === 'yes' || mappedKind === 'airbnb') amenities.push('Cozinha');
-  if (tags.bar === 'yes' || mappedKind === 'hostel') amenities.push('Zona social');
-  if (!amenities.length) amenities.push(mappedKind === 'hostel' ? 'Quartos partilhados' : mappedKind === 'airbnb' ? 'Alojamento inteiro' : 'Receção');
+  if (tags.kitchen === 'yes') amenities.push('Cozinha');
+  if (tags.bar === 'yes') amenities.push('Zona social');
+
 
   const rooms = Math.max(1, Math.ceil(people / 2));
   const unitsLabel =
@@ -493,6 +499,7 @@ export function createAppServer({
  let signingKey = null;
  let writeChain = Promise.resolve();
  let store = null;
+ let storeInit = null;
 
  async function ensureSigningKey() {
   if (signingKey) return signingKey;
@@ -536,7 +543,11 @@ export function createAppServer({
  }
 
  async function ensureStore() {
-  if (store) return store;
+  if (!storeInit) storeInit = initializeStore().catch(err => { storeInit = null; throw err; });
+  return storeInit;
+ }
+
+ async function initializeStore() {
   await fs.mkdir(cacheDir, { recursive: true });
   try {
    const raw = JSON.parse(await fs.readFile(storePath, 'utf8'));
@@ -552,7 +563,8 @@ export function createAppServer({
      ? raw.shortlist.map(x => normalizeShortlistItem(x)).filter(Boolean).slice(0, 160)
      : []
    };
-  } catch {
+  } catch (error) {
+   if (error.code !== 'ENOENT') throw error;
    store = {
     revision: 1,
     updatedAt: new Date().toISOString(),
@@ -621,12 +633,12 @@ export function createAppServer({
   const hostelBase = clampNum(urlObj.searchParams.get('hostel'), 10, 2000, catalogCity?.hostel ?? 42);
   const cityObj = catalogCity ? { ...catalogCity, hostel: hostelBase } : { id: cityId, name, country, lat, lon, hostel: hostelBase };
 
-  const checkin = /^\d{4}-\d{2}-\d{2}$/.test(urlObj.searchParams.get('checkin') || '')
-   ? urlObj.searchParams.get('checkin')
-   : '2027-08-12';
-  const checkout = /^\d{4}-\d{2}-\d{2}$/.test(urlObj.searchParams.get('checkout') || '')
-   ? urlObj.searchParams.get('checkout')
-   : '2027-08-15';
+  const checkin = urlObj.searchParams.get('checkin') ?? '2027-08-12';
+  const checkout = urlObj.searchParams.get('checkout') ?? '2027-08-15';
+  const validDate = date => /^20\d{2}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+  if (!validDate(checkin) || !validDate(checkout) || checkout <= checkin || (Date.parse(checkout)-Date.parse(checkin))/86400000>60) {
+   return sendJson(res, 400, { ok: false, error: 'Datas de estadia inválidas.' });
+  }
   const nights = nightsBetween(checkin, checkout);
   const people = Math.round(clampNum(urlObj.searchParams.get('people'), 1, 100, 10));
   const kind = ['all', 'hostel', 'airbnb', 'hotel'].includes(urlObj.searchParams.get('kind'))
@@ -640,7 +652,7 @@ export function createAppServer({
   const modeTier = serpApiKey ? 'serp' : 'osm';
   const cacheKey = crypto
    .createHash('sha1')
-   .update(JSON.stringify({ v: 1, modeTier, cityId, name, country, checkin, checkout, people, kind, split, hostelBase }))
+   .update(JSON.stringify({ v: 2, modeTier, cityId, name, country, lat, lon, checkin, checkout, people, kind, split, hostelBase }))
    .digest('hex');
   const cacheFile = path.join(cacheDir, `${cacheKey}.json`);
 
@@ -672,7 +684,7 @@ export function createAppServer({
     items = await fetchSerpApiStays({ serpApiKey, fetchImpl, cityObj, name, country, checkin, checkout, nights, people, kind, split });
     provider = 'serpapi_google_hotels';
     livePricing = items.some(i => i.livePrice);
-    note = 'Preços e disponibilidade pesquisados em tempo real via Google Hotels & Vacation Rentals.';
+    note = 'Preços observados via Google Hotels e Vacation Rentals. Valores extrapolados para o grupo não confirmam disponibilidade, capacidade ou taxas finais.';
    } catch (err) {
     note = `Pesquisa ao vivo Google Hotels indisponível (${clean(err?.message, 70)}). A mostrar propriedades reais via OpenStreetMap.`;
    }
@@ -840,13 +852,12 @@ export function createAppServer({
    if (pathname === '/api/group' && req.method === 'PUT') {
     const s = await ensureStore();
     const body = await readBody(req);
+    if (!Number.isInteger(body.baseRevision)) return sendJson(res, 428, { ok: false, error: 'Atualiza o planeador antes de guardar.' });
+    if (body.baseRevision !== s.revision) return sendJson(res, 409, { ok: false, revision: s.revision, error: 'O plano do grupo foi alterado.' });
+    if (!body.plan || typeof body.plan !== 'object' || Array.isArray(body.plan)) return sendJson(res, 400, { ok: false, error: 'Plano inválido.' });
     const author = clean(body.author || 'Grupo', 32) || 'Grupo';
-    if (body.plan && typeof body.plan === 'object') {
-     s.plan = normalize(body.plan);
-    }
-    if (Array.isArray(body.saved)) {
-     s.saved = body.saved.map(x => normalizeSavedItem(x, author)).filter(Boolean).slice(0, 60);
-    }
+    s.plan = normalize(body.plan);
+    // Proposals and votes have independent endpoints; never replace them with a stale snapshot.
     s.revision += 1;
     s.updatedAt = new Date().toISOString();
     s.updatedBy = author;
@@ -990,3 +1001,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   console.log(`Proteção por palavra-passe: ${authNote}`);
  });
 }
+

@@ -19,6 +19,7 @@ assert.equal(PRESETS.length, 4, 'Should only include the 4 original suggested tr
  base.stops[0].stayPrice = 40;
  base.stops[0].stayName = 'Airbnb Soho';
  base.stops[0].stayUrl = 'https://www.airbnb.pt/rooms/123';
+ base.stops[0].stayQuote = { checkin: cHostel.stops[0].arrive, checkout: cHostel.stops[0].leave, people: base.people };
  const n = normalize(base);
  const cCustom = compute(n);
  assert.equal(cCustom.stops[0].stayRate, 40);
@@ -74,13 +75,24 @@ try {
  const putRes = await fetch(`${baseUrl}/api/group`, {
   method: 'PUT',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ plan: p, author: 'Marcelo' })
+  body: JSON.stringify({ plan: p, author: 'Marcelo', baseRevision: statusRes.revision })
  }).then(r => r.json());
  assert.equal(putRes.ok, true);
  assert.equal(putRes.updatedBy, 'Marcelo');
 
  const groupRes = await fetch(`${baseUrl}/api/group`).then(r => r.json());
  assert.equal(groupRes.plan.name, 'Leste em Grupo');
+ // Clients editing the same revision cannot silently replace each other.
+ const planA=structuredClone(groupRes.plan),planB=structuredClone(groupRes.plan);
+ planA.stops[0].nights++;planB.stops[1].nights++;
+ const sendPlan=(plan,revision,saved)=>fetch(baseUrl+'/api/group',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan,baseRevision:revision,saved})});
+ assert.equal((await sendPlan(planA,groupRes.revision)).status,200);
+ assert.equal((await sendPlan(planB,groupRes.revision)).status,409);
+ assert.equal((await sendPlan(planB,undefined)).status,428);
+ const afterRace=await fetch(baseUrl+'/api/group').then(r=>r.json());
+ assert.equal(afterRace.plan.stops[0].nights,planA.stops[0].nights);
+ assert.equal(afterRace.plan.stops[1].nights,groupRes.plan.stops[1].nights);
+
 
  // Saved group trip proposals with author attribution & voting
  const saveTrip = await fetch(`${baseUrl}/api/saved`, {
@@ -104,6 +116,22 @@ try {
   body: JSON.stringify({ id: savedId, author: 'Marcelo' })
  }).then(r => r.json());
  assert.deepEqual(voteTrip.saved[0].votes, ['Inês', 'Marcelo']);
+ // Plan updates cannot overwrite separately saved proposals or votes.
+ const latest=await fetch(baseUrl+'/api/group').then(r=>r.json());
+ assert.equal((await sendPlan(latest.plan,latest.revision,[])).status,200);
+ const intact=await fetch(baseUrl+'/api/group').then(r=>r.json());
+ assert.deepEqual(intact.saved[0].votes,['Inês','Marcelo']);
+ // Publishing another person's draft must not replace the first proposal.
+ const proposalB=structuredClone(intact.saved[0].state);
+ proposalB.stops[0].nights++;
+ const newProposal=await fetch(baseUrl+'/api/saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Marcelo',item:{name:'Roteiro do Marcelo',state:proposalB}})}).then(r=>r.json());
+ assert.equal(newProposal.saved.length,2);
+ assert.equal(newProposal.saved.find(x=>x.id===savedId).state.stops[0].nights,intact.saved[0].state.stops[0].nights);
+ assert.equal(newProposal.saved[0].state.stops[0].nights,proposalB.stops[0].nights);
+ assert.deepEqual(newProposal.saved.find(x=>x.id===savedId).votes,['Inês','Marcelo']);
+ await fetch(baseUrl+'/api/saved/'+newProposal.saved[0].id,{method:'DELETE'});
+
+
 
  const delTrip = await fetch(`${baseUrl}/api/saved/${savedId}`, { method: 'DELETE' }).then(r => r.json());
  assert.equal(delTrip.saved.length, 0);
@@ -139,6 +167,12 @@ try {
  const search2 = await fetch(`${baseUrl}/api/stays/search?city=london&checkin=2027-08-12&checkout=2027-08-16&people=10&kind=all`).then(r => r.json());
  assert.equal(search2.cached, true);
  assert.equal(overpassCalls, 1, 'Second request must hit 24h disk cache');
+ const defaultSearch=await fetch(baseUrl+'/api/stays/search?city=london').then(r=>r.json());
+ assert.equal(defaultSearch.people,10);
+ assert.equal(defaultSearch.estimates.hostel,52);
+ assert.equal((await fetch(baseUrl+'/api/stays/search?checkin=2027-08-20&checkout=2027-08-18')).status,400);
+ assert.equal((await fetch(baseUrl+'/api/stays/search?checkin=2027-02-31&checkout=2027-03-10')).status,400);
+
 
  // Delete shortlist
  const delRes = await fetch(`${baseUrl}/api/shortlist/${itemId}`, { method: 'DELETE' }).then(r => r.json());
@@ -249,3 +283,4 @@ try {
 }
 
 console.log('Server, auth gate, rate limits, live stays search, caching, and group sync tests passed.');
+

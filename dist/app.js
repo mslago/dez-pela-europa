@@ -71,9 +71,10 @@ const clientId=uid();
 let page='planner',scope='person',model,toastTimer,undoState=null,map,sorter;
 let serverInfo={connected:false,authRequired:false,locked:false,livePricing:false,provider:'local',revision:0};
 let eventSource=null;
-let syncTimer=null;
+let syncTimer=null,syncRunning=false,syncRequested=false,syncProblem='';
 let staysStopId=null,staysFilter='all',staysSplit=false,staysSort='rec',staysSearchSeq=0,staysLastData=null,staysLoading=false;
 let savedAuthorFilter='all',savedSort='recent';
+const compareIds=new Set();
 
 const AUTHOR_COLORS=['#d8552b','#0f766e','#2563eb','#7c4dff','#c26a0c','#2f855a','#b83280','#0284c7','#9333ea','#b45309'];
 function authorColor(name){
@@ -99,62 +100,65 @@ if(location.hash.startsWith('#plan=')){
  page=location.hash.slice(1);
 }
 
-function persist(pushServer=false){
+// The itinerary is a private draft. Only explicitly published proposals and
+// accommodation favorites are shared with the group.
+function persist(){
  try{
   localStorage.setItem(stateKey,JSON.stringify(state));
   localStorage.setItem(savedKey,JSON.stringify(saved));
   localStorage.setItem(shortlistKey,JSON.stringify(shortlist));
  }catch{}
- if(pushServer&&serverInfo.connected){
-  clearTimeout(syncTimer);
-  syncTimer=setTimeout(pushGroupState,280);
+}
+
+function scheduleSync(delay=0){
+ syncRequested=true;
+ clearTimeout(syncTimer);
+ syncTimer=setTimeout(syncGroup,delay);
+}
+
+async function syncGroup(){
+ if(!serverInfo.connected||serverInfo.locked||syncRunning)return;
+ clearTimeout(syncTimer);syncRequested=false;syncRunning=true;
+ try{
+  const res=await fetch('/api/group',{cache:'no-store'});
+  if(res.status===401){lockForAuth();return;}
+  if(!res.ok)throw new Error('sync');
+  const data=await res.json();
+  if(!data.ok)throw new Error('sync');
+  // Never read data.plan into the personal editor, even on reconnect.
+  if(data.revision>=serverInfo.revision){
+   const before=JSON.stringify([saved,shortlist]);
+   serverInfo.revision=data.revision;
+   if(Array.isArray(data.saved))saved=data.saved.filter(x=>x&&x.id&&x.state);
+   if(Array.isArray(data.shortlist))shortlist=data.shortlist;
+   persist();
+   if(before!==JSON.stringify([saved,shortlist])&&['saved','stays'].includes(page))render(false);
+   $('savedCount').textContent=saved.length?saved.length:'';
+   if($('shortlistCount'))$('shortlistCount').textContent=shortlist.length?shortlist.length:'';
+  }
+  syncProblem='';
+ }catch{
+  syncProblem='Grupo offline';
+  if(!serverInfo.locked)scheduleSync(4000);
+ }finally{
+  syncRunning=false;updateServerBadge();
+  if(syncRequested&&!syncProblem&&!serverInfo.locked)scheduleSync();
  }
 }
-
-async function pushGroupState(){
- if(!serverInfo.connected||serverInfo.locked)return;
- try{
-  const res=await fetch('/api/group',{
-   method:'PUT',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({plan:state,saved,author:nickname,clientId})
-  });
-  if(res.status===401){lockForAuth();return;}
-  if(res.ok){
-   const data=await res.json();
-   if(data.revision)serverInfo.revision=data.revision;
-  }
- }catch{}
-}
-
-async function pullGroupState(){
- if(serverInfo.locked)return;
- try{
-  const res=await fetch('/api/group');
-  if(res.status===401){lockForAuth();return;}
-  if(!res.ok)return;
-  const data=await res.json();
-  if(!data.ok)return;
-  serverInfo.revision=data.revision||serverInfo.revision;
-  state=normalize(data.plan);
-  if(Array.isArray(data.saved))saved=data.saved.filter(x=>x&&x.id&&x.state);
-  if(Array.isArray(data.shortlist))shortlist=data.shortlist;
-  persist(false);
-  render(false);
- }catch{}
-}
+function pullGroupState(){scheduleSync();}
 
 function startSSE(){
  if(eventSource||!serverInfo.connected||serverInfo.locked)return;
  eventSource=new EventSource('/api/events');
+ eventSource.addEventListener('connected',pullGroupState);
  eventSource.addEventListener('sync',e=>{
   try{
    const msg=JSON.parse(e.data||'{}');
-   if(msg.clientId&&msg.clientId===clientId)return;
-   if(msg.revision&&msg.revision<=serverInfo.revision)return;
+   if(msg.clientId===clientId)return;
    pullGroupState();
   }catch{}
  });
+ eventSource.onerror=()=>{syncProblem='Offline · a reconectar';updateServerBadge();scheduleSync(4000);};
 }
 
 function stopSSE(){
@@ -184,8 +188,7 @@ async function completeAuthUnlock(){
  };
  document.body.classList.remove('auth-locked');
  updateServerBadge();
- if(!imported)await pullGroupState();
- else await pushGroupState();
+ await syncGroup();
  if(page==='stays'){staysLastData=null;fetchStaysForCurrentStop();}
  if(document.readyState==='complete')setTimeout(startSSE,350);
  else window.addEventListener('load',()=>setTimeout(startSSE,350),{once:true});
@@ -212,7 +215,7 @@ function updateServerBadge(){
  badge.classList.toggle('hidden',!serverInfo.connected);
  badge.classList.toggle('locked',Boolean(serverInfo.locked));
  if(serverInfo.connected){
-  $('serverBadgeText').textContent=serverInfo.locked?'Bloqueado':'Grupo · '+nickname;
+  $('serverBadgeText').textContent=serverInfo.locked?'Bloqueado':syncProblem||'Grupo · '+nickname;
   badge.title=serverInfo.locked?'Introduz a palavra-passe do grupo':'Ligado ao servidor do grupo ('+(serverInfo.livePricing?'Google Hotels ao vivo':'OpenStreetMap + links diretos')+') — clica para definições';
  }
 }
@@ -265,7 +268,7 @@ function authDialog(){
 
 function serverSettingsDialog(){
  if(serverInfo.locked){authDialog();return;}
- openModal('Servidor privado do grupo','Todas as alterações e favoritos de alojamento são sincronizados em tempo real entre amigos.',
+ openModal('Servidor privado do grupo','O teu itinerário fica neste dispositivo. Só as propostas que guardas para o grupo e os favoritos de alojamento são partilhados.',
   '<form id="nickForm" class="modal-pad modal-form">'+
    '<label class="field">O teu nome (para votos e favoritos)<input type="text" name="nick" maxlength="30" required value="'+esc(nickname)+'" placeholder="Ex.: Marcelo"></label>'+
    '<div class="modal-note"><strong>Pesquisa de alojamentos:</strong> '+(serverInfo.livePricing?'Preços e fotos ao vivo ativos via <b>Google Hotels & Vacation Rentals (SerpApi)</b>.':'Diretório de propriedades reais ativo via <b>OpenStreetMap Overpass</b> + links diretos Airbnb/Booking/Hostelworld. Para ativar preços e fotos em tempo real, define <code>SERPAPI_KEY</code> no ficheiro <code>.env</code>.')+'<br><strong>Proteção anti-bot:</strong> '+(serverInfo.authRequired?'Palavra-passe do grupo ativa (sessão de 60 dias).':'Sem palavra-passe configurada (define <code>GROUP_PASSWORD</code> no <code>.env</code>).')+'</div>'+
@@ -289,7 +292,7 @@ function serverSettingsDialog(){
 function toast(message,undo=false){
  $('toast').innerHTML=esc(message)+(undo?' <button type="button" id="undoToast">Desfazer</button>':'');
  $('toast').classList.add('visible');
- if(undo)$('undoToast').onclick=()=>{if(undoState){state=undoState;undoState=null;persist(true);render();toast('Alteração desfeita.')}};
+ if(undo)$('undoToast').onclick=()=>{if(undoState){state=undoState;undoState=null;persist();render();toast('Alteração desfeita.')}};
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),undo?6500:3000);
 }
 
@@ -313,7 +316,7 @@ function change(fn,message){
  undoState=structuredClone(state);
  fn();
  state=normalize(state);
- persist(true);
+ persist();
  render(false);
  restoreFocus(focusSel);
  if(message)toast(message,true);
@@ -330,7 +333,7 @@ function showPage(p,focusStopId=null){
   if(active)el.setAttribute('aria-current','page');
   else el.removeAttribute('aria-current');
  });
- $('crumb').textContent={planner:'Planeador',stays:'Alojamentos',catalog:'Cidades e preços',saved:'Planos guardados',guide:'Guias e fontes'}[p];
+ $('crumb').textContent={planner:'O meu itinerário',stays:'Alojamentos',catalog:'Cidades e preços',saved:'Propostas do grupo',guide:'Guias e fontes'}[p];
  window.scrollTo({top:0,behavior:'instant'});
  render(false);
 }
@@ -338,7 +341,7 @@ function showPage(p,focusStopId=null){
 function render(saveLocal=true){
  sorter?.cancel();
  model=compute(state);
- if(saveLocal)persist(false);
+ if(saveLocal)persist();
  $('savedCount').textContent=saved.length?saved.length:'';
  if($('shortlistCount'))$('shortlistCount').textContent=shortlist.length?shortlist.length:'';
  if(page==='planner')renderPlanner();
@@ -402,7 +405,7 @@ function renderPlanner(){
  if(!n)html+='<div class="empty" style="margin-top:10px">Adiciona cidades para calcular transportes e alojamento.</div>';
  model.stops.forEach((v,i)=>{
   const sights=v.c.attractions?.length?v.c.attractions.slice(0,2).join(' · '):'';
-  const stayTag=v.stayName
+  const stayTag=v.stayStale?'<span class="stay-Chosen-badge">⚠ Preço desatualizado · '+money(v.stayRate)+'/noite (estimativa)</span>':v.stayName
    ?(v.stayUrl?'<a href="'+esc(v.stayUrl)+'" target="_blank" rel="noopener" class="stay-Chosen-badge">'+esc(v.stayName)+' · '+money(v.stayRate)+'/noite ↗</a>':'<span class="stay-Chosen-badge">'+esc(v.stayName)+' · '+money(v.stayRate)+'/noite</span>')
    :'<span>'+esc(STAY_LABELS[v.stayType]||'Hostel')+' '+money(v.stayRate)+'/noite</span>';
   html+='<div class="route-destination" data-sort-id="'+esc(v.id)+'">'+legHTML(model.legs[i]);
@@ -475,12 +478,13 @@ async function fetchStaysForCurrentStop(forceRefresh=false){
   if(!res.ok)throw new Error('offline');
   const data=await res.json();
   if(seq!==staysSearchSeq)return;
+  if(!data.ok||!Array.isArray(data.items))throw new Error("invalid search");
   staysLastData=data;
  }catch{
   if(seq!==staysSearchSeq)return;
-  const links=buildPlatformLinks({name:stop.c.name,country:stop.c.country,checkin:stop.arrive,checkout:stop.leave,people:state.people});
+  const links=buildPlatformLinks({name:stop.c.name,country:stop.c.country,checkin:stop.arrive,checkout:stop.leave,people:Number(params.get('people'))});
   const est=stayEstimatesFor(stop.c);
-  const rooms=Math.max(1,Math.ceil(state.people/2));
+  const rooms=Math.max(1,Math.ceil(Number(params.get('people'))/2));
   staysLastData={
    ok:true,
    provider:'static',
@@ -489,17 +493,23 @@ async function fetchStaysForCurrentStop(forceRefresh=false){
    checkin:stop.arrive,
    checkout:stop.leave,
    nights:stop.nights,
-   people:state.people,
+   people:Number(params.get('people')),
+   kind:params.get('kind'),split:params.get('split')==='1',
    note:'Modo estático: inicia o servidor privado (node server.mjs) para pesquisar alojamentos em tempo real, ou usa os links diretos abaixo com as datas preenchidas.',
    links,
    items:[
-    {id:'st-hostel',title:'Hostels para grupos em '+stop.c.name,kind:'hostel',badge:'Hostel · Grupo',neighborhood:'Dormitório exclusivo 10 camas ou 6+4',amenities:['Quartos de grupo','Zona social'],pricePerPersonNight:est.hostel,totalPersonStay:est.hostel*stop.nights,totalGroupPrice:est.hostel*stop.nights*state.people,unitsLabel:state.people+' camas',url:links.hostelworld},
-    {id:'st-airbnb',title:(staysSplit?'2× Apartamentos':'Apartamento inteiro')+' em '+stop.c.name,kind:'airbnb',badge:'Airbnb / Apart.',neighborhood:'Cozinha equipada · ideal para grupo',amenities:['Cozinha','Check-in autónomo'],pricePerPersonNight:est.airbnb,totalPersonStay:est.airbnb*stop.nights,totalGroupPrice:est.airbnb*stop.nights*state.people,unitsLabel:staysSplit?'2 apartamentos':'1 alojamento inteiro',url:staysSplit?links.airbnbSplit:links.airbnbFull},
-    {id:'st-hotel',title:'Hotéis 3★ em '+stop.c.name,kind:'hotel',badge:'Hotel 3★',neighborhood:'Quartos duplos ou triplos',amenities:['Casa de banho privada','Receção 24h'],pricePerPersonNight:est.hotel,totalPersonStay:est.hotel*stop.nights,totalGroupPrice:est.hotel*stop.nights*state.people,unitsLabel:rooms+' quartos duplos',url:links.bookingAll}
-   ].filter(x=>staysFilter==='all'||x.kind===staysFilter)
+    {id:'st-hostel',title:'Hostels para grupos em '+stop.c.name,kind:'hostel',badge:'Hostel · Grupo',neighborhood:'Dormitório exclusivo 10 camas ou 6+4',amenities:['Quartos de grupo','Zona social'],pricePerPersonNight:est.hostel,totalPersonStay:est.hostel*stop.nights,totalGroupPrice:est.hostel*stop.nights*Number(params.get('people')),unitsLabel:Number(params.get('people'))+' camas',url:links.hostelworld},
+    {id:'st-airbnb',title:((params.get('split')==='1')?'2× Apartamentos':'Apartamento inteiro')+' em '+stop.c.name,kind:'airbnb',badge:'Airbnb / Apart.',neighborhood:'Cozinha equipada · ideal para grupo',amenities:['Cozinha','Check-in autónomo'],pricePerPersonNight:est.airbnb,totalPersonStay:est.airbnb*stop.nights,totalGroupPrice:est.airbnb*stop.nights*Number(params.get('people')),unitsLabel:(params.get('split')==='1')?'2 apartamentos':'1 alojamento inteiro',url:(params.get('split')==='1')?links.airbnbSplit:links.airbnbFull},
+    {id:'st-hotel',title:'Hotéis 3★ em '+stop.c.name,kind:'hotel',badge:'Hotel 3★',neighborhood:'Quartos duplos ou triplos',amenities:['Casa de banho privada','Receção 24h'],pricePerPersonNight:est.hotel,totalPersonStay:est.hotel*stop.nights,totalGroupPrice:est.hotel*stop.nights*Number(params.get('people')),unitsLabel:rooms+' quartos duplos',url:links.bookingAll}
+   ].filter(x=>params.get('kind')==='all'||x.kind===params.get('kind'))
   };
  }finally{
-  if(seq===staysSearchSeq){staysLoading=false;paintStaysResultsOnly();}
+  if(seq===staysSearchSeq){
+    staysLoading=false;
+    const current=activeStayStop();
+    if(!serverInfo.locked&&page==='stays'&&current&&!matchesStaySearch(current,staysLastData))fetchStaysForCurrentStop();
+    else paintStaysResultsOnly();
+   }
  }
 }
 
@@ -517,7 +527,7 @@ function renderStays(){
 
  const tabsHTML='<div class="stays-stops" role="tablist" aria-label="Destinos do roteiro">'+model.stops.map((s,i)=>{
   const active=s.id===stop.id;
-  const rateLabel=s.stayName?s.stayName+' · '+money(s.stayRate)+'/n':(STAY_LABELS[s.stayType]||'Hostel')+' · '+money(s.stayRate)+'/noite';
+  const rateLabel=s.stayStale?'Preço desatualizado · '+money(s.stayRate)+'/n (est.)':s.stayName?s.stayName+' · '+money(s.stayRate)+'/n':(STAY_LABELS[s.stayType]||'Hostel')+' · '+money(s.stayRate)+'/noite';
   return '<button type="button" role="tab" aria-selected="'+active+'" class="stay-stop-tab '+(active?'active':'')+'" data-stay-stop="'+esc(s.id)+'">'+
    '<strong>'+(i+1)+'. '+esc(s.c.flag+' '+s.c.name)+'</strong>'+
    '<span class="tab-dates">'+esc(dateFmt(s.arrive)+' – '+dateFmt(s.leave))+' · '+s.nights+' noite'+(s.nights!==1?'s':'')+'</span>'+
@@ -535,7 +545,7 @@ function renderStays(){
    '<h2>Tipo de alojamento em '+esc(stop.c.flag+' '+stop.c.name)+'</h2>'+
    '<p class="muted">'+esc(dateFmt(stop.arrive,true)+' → '+dateFmt(stop.leave,true))+' ('+stop.nights+' noite'+(stop.nights!==1?'s':'')+' · '+state.people+' pessoas)</p>'+
   '</div>'+
-  (stop.stayPrice!=null?
+  (stop.stayStale?'<div class="active-custom-stay"><span>⚠ O preço de <strong>'+esc(stop.stayName||'alojamento escolhido')+'</strong> não corresponde às datas ou ao grupo atual. O orçamento voltou à estimativa. Pesquisa novamente ou introduz um preço atualizado.</span><button type="button" class="btn secondary" id="clearCustomStay">Limpar seleção</button></div>':stop.stayPrice!=null?
    '<div class="active-custom-stay"><span>✦ Orçamento atual usa alojamento escolhido: <strong>'+esc(stop.stayName||'Personalizado')+'</strong> ('+money(stop.stayRate)+'/noite por pessoa · '+money(stop.stayRate*stop.nights*state.people)+' grupo)</span><button type="button" class="btn secondary" id="clearCustomStay" style="min-height:32px;padding:5px 11px;font-size:12px">Repor estimativa</button></div>':'')+
   '<div class="stays-mode-grid">'+modes.map(([k,title,rate,desc])=>{
    const isSelected=stop.stayPrice==null&&stop.stayType===k;
@@ -568,14 +578,16 @@ function renderStays(){
   '<div class="row" style="justify-content:space-between"><div><h2>Favoritos do grupo em '+esc(stop.c.name)+'</h2><p class="muted">'+(cityShortlist.length?cityShortlist.length+' opção(ões) guardadas para comparar e votar.':'Guarda opções da pesquisa abaixo ou cola um link do Airbnb / Booking.')+'</p></div><button type="button" class="btn secondary" id="addManualStayInline">+ Colar link</button></div>'+
   (cityShortlist.length?'<div class="shortlist-grid">'+cityShortlist.map(item=>{
    const voted=(item.votes||[]).includes(nickname);
+   const stale=item.checkin!==stop.arrive||item.checkout!==stop.leave||item.people!==state.people;
    const isPicked=stop.stayPrice===item.pricePerPersonNight&&stop.stayName===item.title;
    return '<article class="short-card '+(isPicked?'picked':'')+'">'+
     '<div class="short-top"><div><span class="in-route-pill" style="margin:0 0 4px">'+esc(STAY_LABELS[item.kind]||'Alojamento')+'</span><strong>'+esc(item.title)+'</strong></div><button type="button" class="vote-btn '+(voted?'voted':'')+'" data-vote-short="'+esc(item.id)+'" title="Votos: '+esc((item.votes||[]).join(', ')||'nenhum')+'">♥ '+(item.votes?.length||0)+'</button></div>'+
-    '<div class="tabular" style="font-size:14px"><b>'+money(item.pricePerPersonNight)+'</b> <small>/noite por pessoa · '+money(item.pricePerPersonNight*stop.nights*state.people)+' grupo ('+stop.nights+'n)</small></div>'+
+    '<div class="tabular" style="font-size:14px"><b>'+money(item.pricePerPersonNight)+'</b> <small>/noite por pessoa · '+money(item.totalGroupPrice)+' grupo ('+item.nights+'n'+(item.people?' · '+item.people+' pessoas':'')+')</small></div>'+
+    (stale?'<small>⚠ Preço desatualizado ou sem condições verificadas</small>':'')+
     (item.notes?'<small>'+esc(item.notes)+'</small>':'')+
     '<small>Adicionado por '+esc(item.addedBy||'Grupo')+'</small>'+
     '<div class="stay-actions">'+
-     '<button type="button" class="btn '+(isPicked?'secondary':'primary')+'" data-apply-short="'+esc(item.id)+'">'+(isPicked?'✓ No orçamento':'Usar no roteiro')+'</button>'+
+     '<button type="button" class="btn '+(isPicked?'secondary':'primary')+'" data-apply-short="'+esc(item.id)+'" '+(stale?'disabled title="Pesquisa um preço para as datas atuais"':'')+'>'+(isPicked?'✓ No orçamento':'Usar no roteiro')+'</button>'+
      (item.url?'<a class="btn secondary" href="'+esc(item.url)+'" target="_blank" rel="noopener">Abrir ↗</a>':'')+
      '<button type="button" class="btn danger" style="flex:0 0 34px;padding:0" data-del-short="'+esc(item.id)+'" aria-label="Remover favorito">×</button>'+
     '</div>'+
@@ -607,12 +619,12 @@ function renderStays(){
   const k=b.dataset.setStayMode;
   change(()=>{
    const t=state.stops.find(x=>x.id===stop.id);
-   if(t){t.stayType=k;t.stayPrice=null;t.stayName='';t.stayUrl='';}
+   if(t){t.stayType=k;t.stayPrice=null;t.stayName='';t.stayUrl='';t.stayQuote=null;}
   },'Alojamento alterado para '+STAY_LABELS[k]+'.');
  });
  if($('clearCustomStay'))$('clearCustomStay').onclick=()=>change(()=>{
   const t=state.stops.find(x=>x.id===stop.id);
-  if(t){t.stayPrice=null;t.stayName='';t.stayUrl='';}
+  if(t){t.stayPrice=null;t.stayName='';t.stayUrl='';t.stayQuote=null;}
  },'Estimativa padrão reposta.');
  if($('addManualStayInline'))$('addManualStayInline').onclick=()=>manualStayDialog(stop);
 
@@ -633,9 +645,13 @@ function renderStays(){
   applyStayToStop(stop.id,item);
  });
 
- const matchesCurrent=staysLastData&&staysLastData.city===stop.city&&staysLastData.checkin===stop.arrive&&staysLastData.checkout===stop.leave&&staysLastData.people===state.people;
+ const matchesCurrent=matchesStaySearch(stop,staysLastData);
  if(!matchesCurrent&&!staysLoading)fetchStaysForCurrentStop(false);
  else paintStaysResultsOnly();
+}
+
+function matchesStaySearch(stop,data){
+ return data&&data.city===stop.city&&data.checkin===stop.arrive&&data.checkout===stop.leave&&data.people===state.people&&data.kind===staysFilter&&Boolean(data.split)===staysSplit;
 }
 
 function paintStaysResultsOnly(){
@@ -646,7 +662,7 @@ function paintStaysResultsOnly(){
   return;
  }
  const data=staysLastData;
- if(!data||!Array.isArray(data.items)||!data.items.length){
+ if(!matchesStaySearch(stop,data)||!Array.isArray(data.items)||!data.items.length){
   box.innerHTML='<div class="empty">Sem resultados encontrados. Usa os botões Airbnb, Booking ou Hostelworld acima.</div>';
   return;
  }
@@ -654,7 +670,7 @@ function paintStaysResultsOnly(){
  if(staysSort==='price')items.sort((a,b)=>a.pricePerPersonNight-b.pricePerPersonNight);
 
  box.innerHTML=
-  '<div class="stays-note"><span>'+esc(data.note||'')+'</span><span class="count-pill">'+(data.livePricing?'● Preços ao vivo':'Estimativas + Propriedades reais')+' · '+items.length+' opções</span></div>'+
+  '<div class="stays-note"><span>'+esc(data.note||'')+'</span><span class="count-pill">'+(data.livePricing?'Preços observados · confirmar grupo':'Estimativas')+' · '+items.length+' opções</span></div>'+
   '<div class="stays-grid">'+items.map((item,idx)=>{
    const inShort=shortlist.some(s=>s.city===stop.city&&s.title.toLowerCase()===item.title.toLowerCase());
    const isPicked=stop.stayPrice===item.pricePerPersonNight&&stop.stayName===item.title;
@@ -663,7 +679,7 @@ function paintStaysResultsOnly(){
      (item.image?'<img src="'+esc(item.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'')+
      '<div class="stay-media-badges">'+
       '<span class="stay-type-pill">'+esc(item.badge||STAY_LABELS[item.kind]||'Alojamento')+'</span>'+
-      (item.rating?'<span class="stay-rating-pill">★ '+esc(item.rating)+(item.reviews?' ('+item.reviews+')':'')+'</span>':'<span class="stay-type-pill">'+(item.livePrice?'Ao vivo':'Agosto est.')+'</span>')+
+      (item.rating?'<span class="stay-rating-pill">★ '+esc(item.rating)+(item.reviews?' ('+item.reviews+')':'')+'</span>':'<span class="stay-type-pill">'+(item.livePrice?'Preço observado':'Agosto est.')+'</span>')+
      '</div>'+
     '</div>'+
     '<div class="stay-body">'+
@@ -674,7 +690,7 @@ function paintStaysResultsOnly(){
       '<div class="stay-price-main"><b>'+money(item.pricePerPersonNight)+'</b><small>/noite · pessoa</small></div>'+
       '<div class="stay-price-sub">'+money(item.pricePerPersonNight*stop.nights)+'/pessoa<br>'+money(item.pricePerPersonNight*stop.nights*state.people)+' grupo</div>'+
      '</div>'+
-     '<small>'+esc(item.unitsLabel||'')+'</small>'+
+     '<small>'+esc(item.unitsLabel||'')+'</small>'+(item.priceBasis?'<small>'+esc(item.priceBasis)+'</small>':'')+
      '<div class="stay-actions">'+
       '<button type="button" class="btn '+(isPicked?'secondary':'primary')+'" data-use-result="'+idx+'">'+(isPicked?'✓ Aplicado':'Usar preço')+'</button>'+
       '<button type="button" class="btn secondary" data-pin-result="'+idx+'">'+(inShort?'♥ Guardado':'Guardar')+'</button>'+
@@ -686,7 +702,7 @@ function paintStaysResultsOnly(){
 
  box.querySelectorAll('[data-use-result]').forEach(b=>b.onclick=()=>{
   const item=items[Number(b.dataset.useResult)];if(!item)return;
-  applyStayToStop(stop.id,item);
+  applyStayToStop(stop.id,{...item,city:data.city,checkin:data.checkin,checkout:data.checkout,people:data.people});
  });
  box.querySelectorAll('[data-pin-result]').forEach(b=>b.onclick=()=>{
   const item=items[Number(b.dataset.pinResult)];if(!item)return;
@@ -698,7 +714,8 @@ function paintStaysResultsOnly(){
    totalGroupPrice:item.pricePerPersonNight*stop.nights*state.people,
    unitsLabel:item.unitsLabel||'',
    nights:stop.nights,
-   checkin:stop.arrive,
+   people:data.people,
+   checkin:data.checkin,
    checkout:stop.leave,
    rating:item.rating||null,
    url:item.url||'',
@@ -709,6 +726,11 @@ function paintStaysResultsOnly(){
 }
 
 function applyStayToStop(stopId,item){
+ const current=model.stops.find(x=>x.id===stopId);
+ if(!current||item.city!==current.city||item.checkin!==current.arrive||item.checkout!==current.leave||item.people!==state.people){
+  toast('Preço desatualizado ou sem datas confirmadas. Pesquisa novamente ou introduz um preço manual atualizado.');
+  return;
+ }
  change(()=>{
   const t=state.stops.find(x=>x.id===stopId);
   if(!t)return;
@@ -716,6 +738,7 @@ function applyStayToStop(stopId,item){
   t.stayPrice=Number(item.pricePerPersonNight);
   t.stayName=String(item.title||'').slice(0,85);
   t.stayUrl=String(item.url||'').slice(0,450);
+  t.stayQuote={checkin:item.checkin,checkout:item.checkout,people:item.people};
  },'Alojamento aplicado ao orçamento.');
 }
 
@@ -729,6 +752,7 @@ async function saveToShortlist(entry){
   totalGroupPrice:Math.round(Number(entry.totalGroupPrice||0)),
   unitsLabel:entry.unitsLabel||'',
   nights:entry.nights||2,
+  people:entry.people||null,
   checkin:entry.checkin||'',
   checkout:entry.checkout||'',
   rating:entry.rating||null,
@@ -745,19 +769,21 @@ async function saveToShortlist(entry){
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({item,author:nickname,clientId})
    });
+   if(res.status===401){lockForAuth();return;}
    if(res.ok){
     const data=await res.json();
-    serverInfo.revision=data.revision||serverInfo.revision;
-    shortlist=data.shortlist;
-    persist(false);render(false);toast('Guardado nos favoritos do grupo.');
+    if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;shortlist=data.shortlist;}
+    pullGroupState();
+    persist();render(false);toast('Guardado nos favoritos do grupo.');
     return;
    }
   }catch{}
+  toast('Não foi possível guardar no grupo. Tenta novamente.');return;
  }
  const idx=shortlist.findIndex(x=>x.city===item.city&&x.title.toLowerCase()===item.title.toLowerCase());
  if(idx>=0)shortlist[idx]={...shortlist[idx],...item,id:shortlist[idx].id};
  else shortlist.unshift(item);
- persist(false);render(false);toast('Guardado nos favoritos.');
+ persist();render(false);toast('Guardado nos favoritos.');
 }
 
 async function voteShortlist(id){
@@ -768,35 +794,39 @@ async function voteShortlist(id){
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id,author:nickname,clientId})
    });
+   if(res.status===401){lockForAuth();return;}
    if(res.ok){
     const data=await res.json();
-    serverInfo.revision=data.revision||serverInfo.revision;
-    shortlist=data.shortlist;
-    persist(false);render(false);return;
+    if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;shortlist=data.shortlist;}
+    pullGroupState();
+    persist();render(false);return;
    }
   }catch{}
+  toast('Não foi possível guardar no grupo. Tenta novamente.');return;
  }
  const t=shortlist.find(x=>x.id===id);if(!t)return;
  t.votes=Array.isArray(t.votes)?t.votes:[];
  if(t.votes.includes(nickname))t.votes=t.votes.filter(v=>v!==nickname);
  else t.votes.push(nickname);
- persist(false);render(false);
+ persist();render(false);
 }
 
 async function deleteShortlist(id){
  if(serverInfo.connected){
   try{
    const res=await fetch('/api/shortlist/'+encodeURIComponent(id),{method:'DELETE'});
+   if(res.status===401){lockForAuth();return;}
    if(res.ok){
     const data=await res.json();
-    serverInfo.revision=data.revision||serverInfo.revision;
-    shortlist=data.shortlist;
-    persist(false);render(false);toast('Favorito removido.');return;
+    if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;shortlist=data.shortlist;}
+    pullGroupState();
+    persist();render(false);toast('Favorito removido.');return;
    }
   }catch{}
+  toast('Não foi possível guardar no grupo. Tenta novamente.');return;
  }
  shortlist=shortlist.filter(x=>x.id!==id);
- persist(false);render(false);toast('Favorito removido.');
+ persist();render(false);toast('Favorito removido.');
 }
 
 function manualStayDialog(defaultStop=null){
@@ -837,6 +867,7 @@ function manualStayDialog(defaultStop=null){
    pricePerPersonNight:rate,
    totalGroupPrice:Math.round(rate*s.nights*state.people),
    nights:s.nights,
+   people:state.people,
    checkin:s.arrive,
    checkout:s.leave,
    url:f.get('url'),
@@ -894,6 +925,7 @@ function renderAlerts(){
  const items=[],warn=t=>items.push(['warn',t]),info=t=>items.push(['info',t]);
  if(model.days&&(model.days<14||model.days>18))info('A duração ('+model.days+' dias) está fora da meta inicial de 14–18 dias.');
  if(model.stops.length&&(!model.stops.some(s=>s.city==='london')||!model.stops.some(s=>s.city==='paris')))info('Londres e Paris eram os destinos principais do grupo.');
+ if(model.stops.some(t=>t.stayStale))warn('Há alojamentos com preços desatualizados. O orçamento usa as estimativas até voltares a confirmar as datas e o grupo.');
  if(model.routeWarnings)warn(model.routeWarnings+' ligação(ões) sem referência específica ou com condição especial. Confirmar existência, duração, escalas e horários.');
  if(model.legs.some(l=>l.mode==='flight'&&l.kind==='model'))warn('Alguns voos podem exigir escala. A estimativa não garante voo direto.');
  if(model.legs.some(l=>l.hours>17))warn('Uma ligação ultrapassa 17h de viagem. Ajusta as noites em trânsito se necessário.');
@@ -948,7 +980,7 @@ function editCity(id,stopId=null){
  const rawStop=stopId?state.stops.find(x=>x.id===stopId):null;
  openModal('Custos · '+city.flag+' '+city.name,v?dateFmt(v.arrive)+' – '+dateFmt(v.leave)+' · '+v.nights+' noites':'Valores-padrão desta cidade no teu plano.',
   '<form id="costForm" class="modal-pad modal-form">'+
-  (v?'<div class="field-grid"><label class="field">Modalidade de alojamento<select name="stayType"><option value="hostel" '+(v.stayType==='hostel'?'selected':'')+'>Hostel (dormitório / grupo)</option><option value="airbnb" '+(v.stayType==='airbnb'?'selected':'')+'>Airbnb / Apartamento</option><option value="hotel" '+(v.stayType==='hotel'?'selected':'')+'>Hotel 3★ (quartos duplos)</option></select></label><label class="field">Preço fixo alojamento (opcional, €/noite)<input name="stayPrice" type="number" min="0" max="5000" step="0.5" placeholder="Automático ('+v.stayOptions[v.stayType]+' €)" value="'+esc(rawStop?.stayPrice??'')+'"></label></div>':'')+
+  (v?'<div class="field-grid"><label class="field">Modalidade de alojamento<select name="stayType"><option value="hostel" '+(v.stayType==='hostel'?'selected':'')+'>Hostel (dormitório / grupo)</option><option value="airbnb" '+(v.stayType==='airbnb'?'selected':'')+'>Airbnb / Apartamento</option><option value="hotel" '+(v.stayType==='hotel'?'selected':'')+'>Hotel 3★ (quartos duplos)</option></select></label><label class="field">Preço fixo alojamento (opcional, €/noite)<input name="stayPrice" type="number" min="0" max="5000" step="0.5" placeholder="Automático ('+v.stayOptions[v.stayType]+' €)" value="'+esc(v.stayPrice??'')+'"></label></div>':'')+
   '<div class="field-grid">'+priceFields(c)+'</div>'+
   (v?'<label class="field">Número de saídas à noite<input name="outings" type="number" min="0" max="60" step="1" placeholder="Automático ('+v.outings+')" value="'+esc(rawStop?.outings??'')+'"><small>Deixa vazio para estimar pelo número de noites.</small></label>':'')+
   '<div class="modal-note">Estes preços por pessoa aplicam-se a esta cidade. Para comparar Airbnbs, Hostels e Hotéis nas datas exatas, abre o separador <b>Alojamentos</b>. '+(city.source?source(city.source,'Referência de alojamento')+' · '+source('daily','Guias de custos'):'Cidade adicionada manualmente.')+'</div>'+
@@ -962,14 +994,19 @@ function editCity(id,stopId=null){
    if(v){
     const target=state.stops.find(x=>x.id===stopId);
     target.outings=f.get('outings')===''?null:Number(f.get('outings'));
-    target.stayType=f.get('stayType')||'hostel';
+    const newType=f.get('stayType')||'hostel';
+    const newPrice=f.get('stayPrice')===''?null:Number(f.get('stayPrice'));
+    if(newType!==target.stayType||newPrice!==target.stayPrice){
+     target.stayName='';target.stayUrl='';target.stayQuote=null;
+    }
+    target.stayType=newType;
     target.stayPrice=f.get('stayPrice')===''?null:Number(f.get('stayPrice'));
-    if(target.stayPrice==null){target.stayName='';target.stayUrl='';}
+    if(target.stayPrice==null){target.stayName='';target.stayUrl='';target.stayQuote=null;}
    }
   },'Preços atualizados.');
   closeModal();
  };
- $('resetCity').onclick=()=>{change(()=>{delete state.rates[id];if(v){const target=state.stops.find(x=>x.id===stopId);target.outings=null;target.stayType='hostel';target.stayPrice=null;target.stayName='';target.stayUrl='';}},'Estimativas repostas.');closeModal()};
+ $('resetCity').onclick=()=>{change(()=>{delete state.rates[id];if(v){const target=state.stops.find(x=>x.id===stopId);target.outings=null;target.stayType='hostel';target.stayPrice=null;target.stayName='';target.stayUrl='';target.stayQuote=null;}},'Estimativas repostas.');closeModal()};
 }
 
 function customDialog(addAfter=false){
@@ -1053,7 +1090,7 @@ function presetDialog(){
    return '<button type="button" class="choice" data-load-preset-saved="'+esc(x.id)+'"><span class="choice-main"><span><strong>'+esc(x.name)+' '+authorBadge(x.author||'Grupo')+'</strong><small>'+esc(route)+'</small></span></span><span class="choice-price"><b>'+money(m.withMargin)+'</b><small>'+m.days+' dias · ♥ '+(x.votes?.length||0)+'</small></span></button>';
   }).join('')
   :'';
- openModal('Percursos sugeridos','Escolhe um dos 4 percursos base ou abre uma proposta guardada por alguém do grupo.',
+ openModal('Percursos sugeridos','Escolhe um percurso base ou cria uma cópia privada de uma proposta do grupo.',
   '<div class="modal-pad choice-list">'+
    '<div class="preset-section-label" style="margin-top:0">Percursos base</div>'+
    PRESETS.map(p=>{
@@ -1067,7 +1104,7 @@ function presetDialog(){
  $('modalBody').querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{const p=b.dataset.preset;change(()=>state=preset(p,state),'Percurso carregado.');closeModal()});
  $('modalBody').querySelectorAll('[data-load-preset-saved]').forEach(b=>b.onclick=()=>{
   const found=saved.find(x=>x.id===b.dataset.loadPresetSaved);if(!found)return;
-  change(()=>state=normalize(found.state),'Proposta de '+(found.author||'Grupo')+' carregada.');closeModal();
+  change(()=>state=normalize(found.state),'Cópia da proposta de '+(found.author||'Grupo')+' carregada no teu itinerário.');closeModal();
  });
  $('blankPlan').onclick=()=>{change(()=>{state.stops=[];state.legs={};state.name='Nova viagem'},'Novo plano.');closeModal()};
 }
@@ -1085,14 +1122,14 @@ $('catalogSearch').oninput=renderCatalog;
 $('catalogList').onclick=e=>{const p=e.target.closest('[data-price-city]'),a=e.target.closest('[data-catalog-add]');if(p)editCity(p.dataset.priceCity);if(a)addCity(a.dataset.catalogAdd)};
 
 function saveDialog(){
- openModal('Guardar proposta de viagem','Identifica o teu plano para o grupo saber quem o sugeriu e poder votar.',
+ openModal('Guardar proposta de viagem','Publica uma cópia do teu itinerário. As alterações posteriores ao rascunho não afetam a proposta guardada.',
   '<form id="saveForm" class="modal-pad modal-form">'+
    '<div class="field-grid">'+
     '<label class="field">Nome do plano<input type="text" name="name" required maxlength="75" value="'+esc(state.name)+'"></label>'+
     '<label class="field">Proposto por<input type="text" name="author" required maxlength="30" value="'+esc(nickname==='Amigo'?'':nickname)+'" placeholder="Ex.: Marcelo"></label>'+
    '</div>'+
    '<label class="field">Nota curta (opcional)<input type="text" name="notes" maxlength="160" placeholder="Ex.: Sem voos internos e 4 dias em Budapeste"></label>'+
-   '<div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Fica visível para todo o grupo em tempo real.':'Guardado neste dispositivo.')+'</div>'+
+   '<div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Fica visível para todos. Podes continuar a editar o teu itinerário sem alterar esta proposta.':'Guardado neste dispositivo.')+'</div>'+
    '<div class="modal-actions"><button class="btn primary" type="submit">Guardar proposta</button></div>'+
   '</form>');
  $('saveForm').onsubmit=async e=>{
@@ -1116,14 +1153,15 @@ function saveDialog(){
     if(res.status===401){lockForAuth();return;}
     if(res.ok){
      const data=await res.json();
-     serverInfo.revision=data.revision||serverInfo.revision;
-     saved=data.saved;
-     persist(false);render(false);toast('Proposta de '+author+' guardada para o grupo.');
+     if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;saved=data.saved;}
+     pullGroupState();
+     persist();render(false);toast('Proposta de '+author+' guardada para o grupo.');
      return;
     }
    }catch{}
+   toast('Não foi possível guardar a proposta no grupo. Tenta novamente.');return;
   }
-  saved.unshift(item);saved=saved.slice(0,60);persist(true);render(false);toast('Proposta guardada.');
+  saved.unshift(item);saved=saved.slice(0,60);persist();render(false);toast('Proposta guardada.');
  };
 }
 
@@ -1138,17 +1176,18 @@ async function voteSavedPlan(id){
    if(res.status===401){lockForAuth();return;}
    if(res.ok){
     const data=await res.json();
-    serverInfo.revision=data.revision||serverInfo.revision;
-    saved=data.saved;
-    persist(false);render(false);return;
+    if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;saved=data.saved;}
+    pullGroupState();
+    persist();render(false);return;
    }
   }catch{}
+  toast('Não foi possível guardar no grupo. Tenta novamente.');return;
  }
  const t=saved.find(x=>x.id===id);if(!t)return;
  t.votes=Array.isArray(t.votes)?t.votes:[];
  if(t.votes.includes(nickname))t.votes=t.votes.filter(v=>v!==nickname);
  else t.votes.push(nickname);
- persist(true);render(false);
+ persist();render(false);
 }
 
 async function deleteSavedPlan(id){
@@ -1158,16 +1197,39 @@ async function deleteSavedPlan(id){
    if(res.status===401){lockForAuth();return;}
    if(res.ok){
     const data=await res.json();
-    serverInfo.revision=data.revision||serverInfo.revision;
-    saved=data.saved;
-    persist(false);render(false);toast('Proposta eliminada.');return;
+    if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;saved=data.saved;}
+    pullGroupState();
+    persist();render(false);toast('Proposta eliminada.');return;
    }
   }catch{}
+  toast('Não foi possível guardar no grupo. Tenta novamente.');return;
  }
- saved=saved.filter(x=>x.id!==id);persist(true);render(false);toast('Proposta eliminada.');
+ saved=saved.filter(x=>x.id!==id);persist();render(false);toast('Proposta eliminada.');
+}
+
+function compareDialog(){
+ const selected=saved.filter(x=>compareIds.has(x.id)).map(x=>({x,s:normalize(x.state),m:compute(normalize(x.state))}));
+ if(selected.length<2){toast('Seleciona pelo menos duas propostas.');return;}
+ const rows=[
+  ['Percurso',({m})=>m.stops.map(t=>t.c.name+' ('+t.nights+'n)').join(' → ')],
+  ['Datas',({s,m})=>dateFmt(s.date)+' – '+dateFmt(m.end)],
+  ['Duração',({m})=>m.days+' dias'],
+  ['Por pessoa (com margem)',({m})=>money(m.withMargin)],
+  ['Total do grupo',({m,s})=>money(m.group)+' · '+s.people+' pessoas'],
+  ['Tempo em transportes',({m})=>hours(m.hours)],
+  ['Noites em trânsito',({m})=>m.transitNights],
+  ['Alojamento / pessoa',({m})=>money(m.categories.hostel)],
+  ['Transporte / pessoa',({m})=>money(m.categories.transport+m.categories.baggage)],
+  ['Votos',({x})=>String(x.votes?.length||0)]
+ ];
+ openModal('Comparar propostas','Vê as diferenças entre as propostas selecionadas.', 
+  '<div class="modal-pad comparison-scroll"><table class="comparison-table"><thead><tr><th>Critério</th>'+selected.map(({x})=>'<th>'+esc(x.name)+'<small>'+esc(x.author||'Grupo')+'</small></th>').join('')+'</tr></thead><tbody>'+rows.map(([label,fn])=>'<tr><th scope="row">'+esc(label)+'</th>'+selected.map(v=>'<td>'+esc(fn(v))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>');
 }
 
 function renderSaved(){
+ for(const id of compareIds)if(!saved.some(x=>x.id===id))compareIds.delete(id);
+ const compareBtn=$('compareSaved');
+ if(compareBtn){compareBtn.disabled=compareIds.size<2;compareBtn.textContent='Comparar ('+compareIds.size+')';}
  const currentTotal=model.withMargin;
  const authorsMap=new Map();
  for(const x of saved){
@@ -1219,25 +1281,36 @@ function renderSaved(){
     '<div class="saved-author-meta">'+authorBadge(author)+(when?'<small>'+esc(when)+'</small>':'')+'</div>'+
     '<button type="button" class="vote-btn '+(voted?'voted':'')+'" data-vote-saved="'+esc(x.id)+'" title="Votos: '+esc(votes.join(', ')||'nenhum')+'">♥ '+votes.length+'</button>'+
    '</div>'+
+   '<label class="check"><input type="checkbox" data-compare="'+esc(x.id)+'" '+(compareIds.has(x.id)?'checked':'')+'> Comparar proposta</label>'+
    '<div class="saved-card-top"><h2>'+esc(x.name)+'</h2><span class="delta-badge '+deltaCls+'">'+esc(deltaText)+'</span></div>'+
    (x.notes?'<div class="saved-note">'+esc(x.notes)+'</div>':'')+
    '<div class="saved-metrics"><div><small>Duração</small><strong>'+m.days+' dias</strong></div><div><small>Por dia</small><strong>'+money(perDay)+'</strong></div><div><small>Viajantes</small><strong>'+s.people+'</strong></div></div>'+
    '<div class="saved-route-pills">'+(m.stops.length?m.stops.map(t=>'<span class="route-pill">'+esc(t.c.flag+' '+t.c.name+' · '+t.nights+'n')+'</span>').join(''):'<span class="muted">Sem destinos</span>')+'</div>'+
    '<div class="saved-total-row"><div class="saved-total">'+money(m.withMargin)+'</div><small>por pessoa com margem</small></div>'+
    '<div class="saved-modes">'+esc(modeSummary)+'</div>'+
-   '<div class="row" style="margin-top:4px"><button type="button" class="btn primary" style="flex:1" data-load="'+esc(x.id)+'">Abrir</button><button type="button" class="btn secondary" data-share-saved="'+esc(x.id)+'">Partilhar</button><button type="button" class="btn danger" data-delete-saved="'+esc(x.id)+'" aria-label="Eliminar proposta" title="Eliminar">'+SVG.close+'</button></div>'+
+   '<div class="row" style="margin-top:4px"><button type="button" class="btn primary" style="flex:1" data-load="'+esc(x.id)+'">Abrir cópia</button><button type="button" class="btn secondary" data-share-saved="'+esc(x.id)+'">Partilhar</button><button type="button" class="btn danger" data-delete-saved="'+esc(x.id)+'" aria-label="Eliminar proposta" title="Eliminar">'+SVG.close+'</button></div>'+
   '</article>';
  }).join(''):'<div class="empty" style="grid-column:1/-1">Ainda não existem propostas guardadas. Cria o teu roteiro no Planeador e clica em <strong>Guardar</strong> com o teu nome!</div>';
 }
 
+$('compareSaved').onclick=compareDialog;
+$('savedList').onchange=e=>{
+ const b=e.target.closest('[data-compare]');if(!b)return;
+ if(b.checked){
+  if(compareIds.size>=4){b.checked=false;toast('Podes comparar até quatro propostas.');return;}
+  compareIds.add(b.dataset.compare);
+ }else compareIds.delete(b.dataset.compare);
+ $('compareSaved').disabled=compareIds.size<2;
+ $('compareSaved').textContent='Comparar ('+compareIds.size+')';
+};
 $('savedList').onclick=e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.dataset.voteSaved){voteSavedPlan(b.dataset.voteSaved);return;}
  const id=b.dataset.load||b.dataset.shareSaved||b.dataset.deleteSaved,found=saved.find(x=>x.id===id);if(!found)return;
- if(b.dataset.load){change(()=>state=normalize(found.state),'Proposta de '+(found.author||'Grupo')+' carregada.');showPage('planner')}
+ if(b.dataset.load){if(!confirm('Abrir uma cópia desta proposta no teu planeador? O teu rascunho atual será substituído; podes usar Desfazer.'))return;change(()=>state=normalize(found.state),'Cópia da proposta de '+(found.author||'Grupo')+' carregada no teu itinerário.');showPage('planner')}
  if(b.dataset.shareSaved)shareDialog(normalize(found.state));
  if(b.dataset.deleteSaved){
-  openModal('Eliminar proposta',found.name+' · '+(found.author||'Grupo'),'<div class="modal-pad"><p class="muted">Esta proposta será removida para todo o grupo. O plano ativo mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar proposta</button></div></div>');
+  openModal('Eliminar proposta',found.name+' · '+(found.author||'Grupo'),'<div class="modal-pad"><p class="muted">Esta proposta será removida para todo o grupo. O teu itinerário pessoal mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar proposta</button></div></div>');
   $('cancelDelete').onclick=closeModal;
   $('confirmDelete').onclick=()=>{closeModal();deleteSavedPlan(id);};
  }
@@ -1328,5 +1401,7 @@ sorter=new RouteSorter($('routeList'),(id,target)=>{
 });
 
 showPage(page);
+persist();
 if(imported)toast('Plano partilhado importado. Podes editar a tua cópia.');
 initServerSync();
+

@@ -20,3 +20,17 @@ for(const p of ['short','long']){const result=compute(preset(p));assert.equal(re
 for(const x of Object.values(CITIES))for(const y of Object.values(CITIES)){let o=optionsFor(x,y,s);assert.ok(o.length>0&&o.every(r=>Number.isFinite(r.price)&&Number.isFinite(r.hours)&&r.price>=0&&r.hours>=0));}
 assert.equal(normalize({origin:'__proto__',stops:[{city:'__proto__'}]}).stops.length,0);
 console.log('All model tests passed.',Object.keys(CITIES).length,'cities;',Object.keys(ROUTES).length,'route/mode records.');
+
+
+// A named accommodation quote applies only to its original dates and occupancy.
+{
+ const q=normalize(preset('balanced')), v=compute(q).stops[0];
+ Object.assign(q.stops[0],{stayPrice:32,stayName:'Test hostel',stayQuote:{checkin:v.arrive,checkout:v.leave,people:q.people}});
+ const verified=compute(normalize(q)).stops[0];
+ assert.equal(verified.stayRate,32);assert.equal(verified.stayStale,false);
+ for(const altered of [{...q,people:12},{...q,date:'2027-08-13'},{...q,stops:q.stops.map((s,i)=>i===0?{...s,nights:s.nights+1}:s)}]){
+  const stale=compute(normalize(altered)).stops[0];
+  assert.equal(stale.stayStale,true);assert.equal(stale.stayRate,v.stayRate);assert.equal(stale.stayPrice,null);
+ }
+ assert.equal(compute(normalize(q)).stops[0].stayRate,32);
+}
