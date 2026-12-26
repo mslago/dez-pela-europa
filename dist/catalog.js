@@ -118,9 +118,16 @@ const rowsR=[
 export const ROUTES = Object.fromEntries(rowsR.map(([a,b,mode,price,hours,source,extra,reservation])=>[[a,b].sort().join(':')+':'+mode,{price,hours,source,reservation:reservation??0}]));
 export const PASS_PRICES = [[4,212],[5,239],[7,286],[10,335],[15,415]];
 export const PRESETS = [
- {id:'balanced',name:'16 dias · Equilibrado',stops:[['london',4],['paris',3],['prague',3],['budapest',4]],modes:['flight','rail','nightbus','rail','flight']},
- {id:'short',name:'14 dias · Económico',stops:[['london',3],['paris',3],['prague',3],['budapest',3]],modes:['flight','bus','nightbus','rail','flight']},
- {id:'long',name:'18 dias · Roma',stops:[['london',4],['paris',3],['amsterdam',2],['prague',3],['rome',4]],modes:['flight','rail','rail','nightbus','flight','flight']},
- {id:'central',name:'Europa central',stops:[['london',3],['paris',3],['berlin',3],['prague',3],['vienna',2],['budapest',2]],modes:['flight','rail','nightbus','rail','rail','rail','flight']}
+ {id:'balanced',name:'16 dias · Equilibrado',tag:'Recomendado',stops:[['london',4],['paris',3],['prague',3],['budapest',4]],modes:['flight','rail','nightbus','rail','flight']},
+ {id:'short',name:'14 dias · Económico',tag:'Poupança',stops:[['london',3],['paris',3],['prague',3],['budapest',3]],modes:['flight','bus','nightbus','rail','flight']},
+ {id:'long',name:'18 dias · Roma',tag:'Mais completo',stops:[['london',4],['paris',3],['amsterdam',2],['prague',3],['rome',4]],modes:['flight','rail','rail','nightbus','flight','flight']},
+ {id:'central',name:'Europa central',tag:'6 cidades',stops:[['london',3],['paris',3],['berlin',3],['prague',3],['vienna',2],['budapest',2]],modes:['flight','rail','nightbus','rail','rail','rail','flight']},
+ {id:'rail_west',name:'15 dias · Capitais de comboio',tag:'Só comboio interno',stops:[['london',3],['paris',3],['brussels',2],['amsterdam',3],['berlin',3]],modes:['flight','rail','rail','rail','rail','flight']},
+ {id:'east',name:'16 dias · Leste económico',tag:'Melhor custo',stops:[['prague',3],['krakow',3],['budapest',4],['bratislava',1],['vienna',3]],modes:['flight','bus','nightbus','rail','rail','flight']},
+ {id:'iberia_paris',name:'14 dias · Espanha & Paris',tag:'Sem voo de ida',stops:[['madrid',3],['valencia',2],['barcelona',4],['paris',4]],modes:['bus','rail','rail','rail','flight']},
+ {id:'italy',name:'16 dias · Itália clássica',tag:'Cultura & comida',stops:[['milan',2],['venice',3],['florence',3],['rome',4],['naples',3]],modes:['flight','rail','rail','rail','rail','flight']},
+ {id:'alps',name:'16 dias · Alpes & Veneza',tag:'Cénico',stops:[['paris',3],['geneva',2],['zurich',2],['milan',2],['venice',3],['vienna',3]],modes:['flight','rail','rail','rail','rail','rail','flight']},
+ {id:'nordic',name:'14 dias · Escandinávia',tag:'Verão ameno',stops:[['berlin',3],['hamburg',2],['copenhagen',3],['stockholm',3],['oslo',2]],modes:['flight','rail','rail','rail','rail','flight']},
+ {id:'adriatic',name:'15 dias · Adriático & Veneza',tag:'Praia & cidades',stops:[['vienna',2],['venice',3],['ljubljana',2],['zagreb',2],['split',5]],modes:['flight','rail','bus','rail','bus','flight']}
 ];
 export const MODE_LABELS={auto:'Automático',rail:'Comboio',bus:'Autocarro',nightbus:'Autocarro noturno',flight:'Avião',nightrail:'Comboio noturno',manual:'Manual'};

@@ -2,7 +2,7 @@ const clamp=(v,l,h)=>Math.max(l,Math.min(h,v));
 const world=256;
 export const VECTOR_STYLES={light:'https://tiles.openfreemap.org/styles/positron',dark:'https://tiles.openfreemap.org/styles/dark'};
 const MAPLIBRE_URL='https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl';
-const providerLinks='<a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · <a href="https://openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
+const providerLinks='<a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · <a href="https://openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>';
 const osmLink='<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
 // MapLibre uses 512 px tiles; the itinerary overlay uses 256 px XYZ tiles.
 export const vectorCamera=(center,z)=>{
@@ -23,21 +23,47 @@ export function hasMapPixels(data){
  return opaque>=data.length/4*.8&&Math.max(maxR-minR,maxG-minG,maxB-minB)>5;
 }
 const point=(c,z)=>{let lat=clamp(c.lat,-85.05,85.05)*Math.PI/180,n=world*2**z;return [(c.lon+180)/360*n,(1-Math.log(Math.tan(lat)+1/Math.cos(lat))/Math.PI)/2*n];};
-const COLORS={flight:'#367fbb',rail:'#177e75',bus:'#b96826',nightbus:'#8659ae',nightrail:'#8659ae',manual:'#728197'};
-const DARK_COLORS={flight:'#7bc6ff',rail:'#6edfc5',bus:'#fbb76b',nightbus:'#c7a2ff',nightrail:'#c7a2ff',manual:'#a9bacb'};
+const COLORS={flight:'#2563eb',rail:'#0f766e',bus:'#c26a0c',nightbus:'#6d44b8',nightrail:'#6d44b8',manual:'#64748b'};
+const DARK_COLORS={flight:'#60a5fa',rail:'#2dd4bf',bus:'#fbbf24',nightbus:'#c084fc',nightrail:'#c084fc',manual:'#94a3b8'};
+
+const FIT_SVG='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+const PLUS_SVG='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+const MINUS_SVG='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+
 export class RouteMap{
- constructor(root,onStop){
-  this.root=root;this.onStop=onStop;this.zoom=3;this.center=[0,0];this.signature='';this.drag=null;this.markers=[];this.tiles=new Map();
-  root.innerHTML='<div class="map-grid"></div><div class="tiles" aria-hidden="true"></div><div class="vector-map" aria-hidden="true"></div><canvas aria-hidden="true"></canvas><div class="map-ctl"><button type="button" aria-label="Aproximar mapa" data-map="in">+</button><button type="button" aria-label="Afastar mapa" data-map="out">−</button><button type="button" aria-label="Ajustar ao percurso" data-map="fit">⤢</button></div><button type="button" class="map-base-toggle" aria-label="Forçar mapa clássico" aria-pressed="false" title="Alternar para o mapa clássico">Mapa auto</button><div class="map-status"></div><div class="map-attribution">'+osmLink+'</div>';
+ constructor(root,onStop,onHover){
+  this.root=root;this.onStop=onStop;this.onHover=onHover||null;this.zoom=3;this.center=[0,0];this.signature='';this.drag=null;this.markers=[];this.tiles=new Map();this.hoverId=null;this.canvasHover=null;
+  root.innerHTML='<div class="map-grid"></div><div class="tiles" aria-hidden="true"></div><div class="vector-map" aria-hidden="true"></div><canvas aria-hidden="true"></canvas><div class="map-ctl"><button type="button" aria-label="Aproximar mapa" title="Aproximar" data-map="in">'+PLUS_SVG+'</button><button type="button" aria-label="Afastar mapa" title="Afastar" data-map="out">'+MINUS_SVG+'</button><button type="button" aria-label="Ajustar ao percurso" title="Ajustar ao percurso" data-map="fit">'+FIT_SVG+'</button></div><button type="button" class="map-base-toggle" aria-label="Alternar estilo do mapa" aria-pressed="false" title="Alternar entre mapa vetorial e clássico">Vetorial</button><div class="map-status"></div><div class="map-attribution">'+osmLink+'</div>';
   this.canvas=root.querySelector('canvas');this.tileRoot=root.querySelector('.tiles');this.status=root.querySelector('.map-status');this.vectorRoot=root.querySelector('.vector-map');this.attribution=root.querySelector('.map-attribution');
   this.vectorReady=false;this.vectorAttempted=false;this.vectorGeneration=0;this.classicMode=false;try{this.classicMode=localStorage.getItem('dez-europa-map-base')==='classic'}catch{};this.theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
   this.baseToggle=root.querySelector('.map-base-toggle');this.baseToggle.onclick=()=>this.toggleBase();this.updateBaseToggle();
   root.querySelectorAll('[data-map]').forEach(b=>b.onclick=()=>b.dataset.map==='fit'?this.fit():this.changeZoom(b.dataset.map==='in'?1:-1));
+  const hitMarker=e=>{const xy=this.canvas.getBoundingClientRect(),x=e.clientX-xy.left,y=e.clientY-xy.top;return this.markers.find(m=>m.id&&Math.hypot(m.x-x,m.y-y)<18)||null;};
   this.canvas.addEventListener('pointerdown',e=>{this.drag={x:e.clientX,y:e.clientY,center:[...this.center],moved:false};this.canvas.setPointerCapture(e.pointerId)});
-  this.canvas.addEventListener('pointermove',e=>{if(!this.drag)return;const dx=e.clientX-this.drag.x,dy=e.clientY-this.drag.y;if(Math.abs(dx)+Math.abs(dy)>5)this.drag.moved=true;if(this.drag.moved){this.center=[this.drag.center[0]-dx,this.drag.center[1]-dy];this.paint()}});
-  this.canvas.addEventListener('pointerup',e=>{if(!this.drag)return;if(!this.drag.moved){const xy=this.canvas.getBoundingClientRect(),x=e.clientX-xy.left,y=e.clientY-xy.top;let m=this.markers.find(m=>m.id&&Math.hypot(m.x-x,m.y-y)<18);if(m)this.onStop(m.id)}this.drag=null});
+  this.canvas.addEventListener('pointermove',e=>{
+   if(this.drag){
+    const dx=e.clientX-this.drag.x,dy=e.clientY-this.drag.y;
+    if(Math.abs(dx)+Math.abs(dy)>5)this.drag.moved=true;
+    if(this.drag.moved){this.center=[this.drag.center[0]-dx,this.drag.center[1]-dy];this.paint()}
+    return;
+   }
+   const hit=hitMarker(e);
+   const next=hit?.id||null;
+   this.canvas.style.cursor=next?'pointer':'';
+   if(next!==this.canvasHover){this.canvasHover=next;this.hoverId=next;this.paint();this.onHover?.(next);}
+  });
+  this.canvas.addEventListener('pointerleave',()=>{
+   if(this.canvasHover){this.canvasHover=null;this.hoverId=null;this.canvas.style.cursor='';this.paint();this.onHover?.(null);}
+  });
+  this.canvas.addEventListener('pointerup',e=>{if(!this.drag)return;if(!this.drag.moved){const m=hitMarker(e);if(m)this.onStop(m.id)}this.drag=null});
   this.canvas.addEventListener('pointercancel',()=>this.drag=null);
   new ResizeObserver(()=>{if(this.model)this.fit()}).observe(root);
+ }
+ setHover(id){
+  const next=id||null;
+  if(this.hoverId===next)return;
+  this.hoverId=next;
+  this.paint();
  }
  set(model,state){
   this.model=model;this.state=state;
@@ -50,13 +76,13 @@ export class RouteMap{
   if(!this.model)return;const coords=this.coords(),w=this.root.clientWidth,h=this.root.clientHeight;if(!w||!h)return;
   if(!coords.length){this.zoom=3;this.center=point({lat:47,lon:12},3);this.paint();return}
   let bounds=z=>{let p=coords.map(c=>point(c,z));return [Math.min(...p.map(a=>a[0])),Math.max(...p.map(a=>a[0])),Math.min(...p.map(a=>a[1])),Math.max(...p.map(a=>a[1]))];};
-  let z=8;while(z>1){let [l,r,t,b]=bounds(z);if(r-l<w-115&&b-t<h-78)break;z--;}
+  let z=8;while(z>1){let [l,r,t,b]=bounds(z);if(r-l<w-120&&b-t<h-84)break;z--;}
   this.zoom=z;let [l,r,t,b]=bounds(z);this.center=[(l+r)/2,(t+b)/2];this.paint();
  }
  updateBaseToggle(){
-  this.baseToggle.textContent=this.classicMode?'Mapa clássico':'Mapa auto';
+  this.baseToggle.textContent=this.classicMode?'Base: Clássica':'Base: Vetorial';
   this.baseToggle.setAttribute('aria-pressed',String(this.classicMode));
-  this.baseToggle.title=this.classicMode?'Ativar mapa moderno automático':'Forçar mapa clássico (sem WebGL)';
+  this.baseToggle.title=this.classicMode?'Mudar para mapa vetorial moderno':'Mudar para mapa clássico (OpenStreetMap)';
  }
  toggleBase(){
   this.classicMode=!this.classicMode;
@@ -68,7 +94,6 @@ export class RouteMap{
   this.theme=next;this.resetVector();this.paint();
  }
  resetVector(){
-  // Recreate only the base layer, not the itinerary or its camera.
   this.vectorGeneration++;clearTimeout(this.vectorTimer);
   if(this.vector){this.vector.remove();this.vector=null;}
   this.vectorAttempted=false;this.vectorSize=null;this.vectorCameraKey=null;
@@ -94,8 +119,6 @@ export class RouteMap{
    const {Map:VectorMap}=await import(MAPLIBRE_URL+'.mjs');
    if(!active())return;
    this.vector=new VectorMap({container:this.vectorRoot,style:VECTOR_STYLES[this.theme],...vectorCamera(this.center,this.zoom),interactive:false,attributionControl:false,renderWorldCopies:true,bearing:0,pitch:0,fadeDuration:0,maxZoom:18});
-   // Keep the raster layer underneath the vector layer, including while it
-   // renders. Do not trust the load event or discard the working raster tiles.
    this.vector.on('error',()=>{if(active())this.showVector(false)});
    this.vector.on('render',()=>{
     if(!active()||!this.vector)return;
@@ -110,7 +133,6 @@ export class RouteMap{
      ctx.clearRect(0,0,24,16);
      ctx.drawImage(canvas,0,0,24,16);
      const pixels=ctx.getImageData(0,0,24,16).data;
-     // Even a completely loaded style can be a featureless background.
      const valid=hasMapPixels(pixels)&&this.vector.queryRenderedFeatures().some(f=>!!f.source);
      if(valid)clearTimeout(this.vectorTimer);
      this.showVector(valid);
@@ -156,31 +178,59 @@ export class RouteMap{
   const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.clearRect(0,0,w,h);
   const xy=c=>{let p=point(c,this.zoom);return [p[0]-x0,p[1]-y0];};
   const known=c=>c&&c.lat!=null&&c.lon!=null;
+  const hovered=this.hoverId;
   for(const leg of this.model.legs){
    if(!known(leg.a)||!known(leg.b)||leg.a.id===leg.b.id)continue;
+   const [fromKey,toKey]=leg.key.split('>');
+   const isConnected=hovered&&(fromKey===hovered||toKey===hovered);
    const [ax,ay]=xy(leg.a),[bx,by]=xy(leg.b),dist=Math.hypot(bx-ax,by-ay);
    const cx=(ax+bx)/2,cy=(ay+by)/2;
+   ctx.save();
+   ctx.globalAlpha=hovered?(isConnected?1:0.32):1;
    ctx.lineCap='round';ctx.lineJoin='round';
-   const path=()=>{ctx.beginPath();ctx.moveTo(ax,ay);if(leg.mode==='flight'){let k=Math.min(dist*.16,35);ctx.quadraticCurveTo(cx-(by-ay)/Math.max(dist,1)*k,cy+(bx-ax)/Math.max(dist,1)*k,bx,by)}else ctx.lineTo(bx,by)};
-   path();ctx.setLineDash([]);ctx.strokeStyle=dark?'#101b25':'#ffffff';ctx.lineWidth=5.5;ctx.stroke();
-   path();ctx.strokeStyle=palette[leg.mode]||palette.manual;ctx.lineWidth=2.8;ctx.setLineDash(leg.mode==='rail'?[]:leg.mode==='flight'?[6,5]:[3,4]);ctx.stroke();ctx.setLineDash([]);
+   const path=()=>{ctx.beginPath();ctx.moveTo(ax,ay);if(leg.mode==='flight'){let k=Math.min(dist*.16,38);ctx.quadraticCurveTo(cx-(by-ay)/Math.max(dist,1)*k,cy+(bx-ax)/Math.max(dist,1)*k,bx,by)}else ctx.lineTo(bx,by)};
+   path();ctx.setLineDash([]);ctx.strokeStyle=dark?'#0c131a':'#ffffff';ctx.lineWidth=isConnected?7:5.5;ctx.stroke();
+   path();ctx.strokeStyle=palette[leg.mode]||palette.manual;ctx.lineWidth=isConnected?3.6:2.8;ctx.setLineDash(leg.mode==='rail'?[]:leg.mode==='flight'?[6,5]:[3,4]);ctx.stroke();ctx.setLineDash([]);
+   ctx.restore();
   }
   const pts=[];
   if(known(this.origin))pts.push({c:this.origin,label:'Partida',num:'⌂',id:null});
   this.model.stops.forEach((s,i)=>{if(known(s.c))pts.push({c:s.c,label:s.c.name,num:String(i+1),id:s.id});});
   this.markers=[];const labels=[];
-  for(const p of pts){const [x,y]=xy(p.c);if(x<-10||y<-10||x>w+10||y>h+10)continue;this.markers.push({...p,x,y});}
-  // Draw labels around the route markers where there is room.
-  ctx.font='600 12px system-ui';ctx.textBaseline='middle';
-  for(const p of this.markers){
-   const label=p.id?p.label:this.origin.name,width=ctx.measureText(label).width+14;
-   const candidates=[[p.x+12,p.y-25],[p.x+12,p.y+9],[p.x-width-12,p.y-25],[p.x-width-12,p.y+9]];
-   let pos=candidates.find(([x,y])=>x>=3&&y>=3&&x+width<=w-3&&y+22<=h-3&&!labels.some(r=>x<r.x+r.w&&x+width>r.x&&y<r.y+r.h&&y+22>r.y)&&!this.markers.some(q=>q!==p&&q.x>=x-6&&q.x<=x+width+6&&q.y>=y-6&&q.y<=y+28));
-   if(pos){const [x,y]=pos;labels.push({x,y,w:width,h:22});ctx.fillStyle=dark?'rgba(26,42,53,.96)':'rgba(255,255,255,.94)';ctx.beginPath();ctx.roundRect(x,y,width,22,6);ctx.fill();ctx.strokeStyle=dark?'#526472':'#d5dedf';ctx.lineWidth=1;ctx.stroke();ctx.fillStyle=dark?'#edf6fa':'#15394b';ctx.fillText(label,x+7,y+11);}
+  for(const p of pts){const [x,y]=xy(p.c);if(x<-12||y<-12||x>w+12||y>h+12)continue;this.markers.push({...p,x,y});}
+  // Labels with collision avoidance; hovered marker gets priority
+  const orderedLabels=[...this.markers].sort((a,b)=>(b.id===hovered?1:0)-(a.id===hovered?1:0));
+  ctx.font='700 12px "Plus Jakarta Sans",system-ui,sans-serif';ctx.textBaseline='middle';
+  for(const p of orderedLabels){
+   const isHov=p.id&&p.id===hovered;
+   const label=p.id?p.label:this.origin.name,width=ctx.measureText(label).width+16;
+   const candidates=[[p.x+14,p.y-26],[p.x+14,p.y+10],[p.x-width-14,p.y-26],[p.x-width-14,p.y+10]];
+   let pos=candidates.find(([x,y])=>x>=4&&y>=4&&x+width<=w-4&&y+23<=h-4&&!labels.some(r=>x<r.x+r.w&&x+width>r.x&&y<r.y+r.h&&y+23>r.y)&&!this.markers.some(q=>q!==p&&q.x>=x-6&&q.x<=x+width+6&&q.y>=y-6&&q.y<=y+29));
+   if(pos||isHov){
+    const [x,y]=pos||[clamp(p.x+14,4,w-width-4),clamp(p.y-26,4,h-27)];
+    labels.push({x,y,w:width,h:23});
+    ctx.fillStyle=isHov?(dark?'#ff7d54':'#d4532b'):(dark?'rgba(19,29,39,.94)':'rgba(255,255,255,.95)');
+    ctx.beginPath();ctx.roundRect(x,y,width,23,6);ctx.fill();
+    ctx.strokeStyle=isHov?(dark?'#ff9c7a':'#b9431f'):(dark?'#334555':'#ddd6c9');
+    ctx.lineWidth=1;ctx.stroke();
+    ctx.fillStyle=isHov?(dark?'#1a0d08':'#fff'):(dark?'#f0ede6':'#14222e');
+    ctx.fillText(label,x+8,y+11.5);
+   }
   }
   for(const p of this.markers){
-   ctx.beginPath();ctx.arc(p.x,p.y,11,0,Math.PI*2);ctx.fillStyle=dark?(p.id?'#1f626d':'#a75630'):(p.id?'#193f50':'#ad4b27');ctx.fill();ctx.strokeStyle=dark?'#b8e3e5':'#fff';ctx.lineWidth=2;ctx.stroke();
-   ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText(p.num,p.x,p.y+.5);ctx.textAlign='left';
+   const isHov=p.id&&p.id===hovered;
+   if(isHov){
+    ctx.beginPath();ctx.arc(p.x,p.y,21,0,Math.PI*2);
+    ctx.fillStyle=dark?'rgba(255,125,84,.28)':'rgba(212,83,43,.22)';ctx.fill();
+   }
+   ctx.beginPath();ctx.arc(p.x,p.y,isHov?13.5:11.5,0,Math.PI*2);
+   ctx.fillStyle=isHov?(dark?'#ff7d54':'#d4532b'):p.id?(dark?'#1f3344':'#14222e'):(dark?'#2dd4bf':'#0f766e');
+   ctx.fill();
+   ctx.strokeStyle=dark?'#0c131a':'#fff';ctx.lineWidth=isHov?2.5:2;ctx.stroke();
+   ctx.font='800 '+(isHov?'12':'11')+'px "Plus Jakarta Sans",system-ui,sans-serif';
+   ctx.textAlign='center';ctx.textBaseline='middle';
+   ctx.fillStyle=isHov?(dark?'#1a0d08':'#fff'):p.id?'#fff':(dark?'#072622':'#fff');
+   ctx.fillText(p.num,p.x,p.y+.5);ctx.textAlign='left';
   }
   this.updateStatus();
  }
@@ -191,6 +241,5 @@ export class RouteMap{
   const noMap=!this.vectorReady&&tiles.length>0&&tiles.every(im=>im.classList.contains('tile-error'));
   this.status.textContent=[noMap?'Base cartográfica indisponível · vista esquemática':null,missing?missing+' destino(s) sem coordenadas':null].filter(Boolean).join(' · ');
  }
-
 }
 export const MAP_COLORS=COLORS;

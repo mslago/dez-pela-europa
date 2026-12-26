@@ -13,16 +13,17 @@
   const button=document.getElementById('themeToggle');
   if(button){
    const dark=theme==='dark';
+   const label=dark?'Ativar modo claro':'Ativar modo escuro';
    button.setAttribute('aria-pressed',String(dark));
-   button.title=dark?'Ativar modo claro':'Ativar modo escuro';
-   button.querySelector('.theme-icon').textContent=dark?'☀':'☾';
+   button.setAttribute('aria-label',label);
+   button.title=label;
   }
   if(notify)window.dispatchEvent(new CustomEvent('site-theme-change',{detail:theme}));
  };
  apply(current);
  document.addEventListener('DOMContentLoaded',()=>{
   apply(current);
-  document.getElementById('themeToggle').addEventListener('click',()=>{
+  document.getElementById('themeToggle')?.addEventListener('click',()=>{
    preference=current==='dark'?'light':'dark';
    try{localStorage.setItem(key,preference);}catch{}
    apply(preference,true);
