@@ -152,4 +152,71 @@ try {
  await fs.rm(tmpDir2, { recursive: true, force: true });
 }
 
-console.log('Server, live stays search, caching, and group sync tests passed.');
+// 5. Test GROUP_PASSWORD auth gate, signed session cookie, logout, robots.txt & brute-force rate limiter
+const tmpDir3 = await fs.mkdtemp(path.join(os.tmpdir(), 'dez-europa-auth-'));
+const { server: s3 } = createAppServer({ dataDir: tmpDir3, groupPassword: 'europa2027-secret', fetchImpl: mockOverpassFetch });
+await new Promise(resolve => s3.listen(0, '127.0.0.1', resolve));
+try {
+ const authUrl = `http://127.0.0.1:${s3.address().port}`;
+
+ const robots = await fetch(`${authUrl}/robots.txt`);
+ assert.equal(robots.status, 200);
+ assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow');
+ assert.ok((await robots.text()).includes('Disallow: /'));
+
+ const st = await fetch(`${authUrl}/api/status`).then(r => r.json());
+ assert.equal(st.authRequired, true);
+ assert.equal(st.authenticated, false);
+
+ // Unauthenticated API requests must be blocked with 401
+ assert.equal((await fetch(`${authUrl}/api/group`)).status, 401);
+ assert.equal((await fetch(`${authUrl}/api/stays/search?city=london`)).status, 401);
+ assert.equal((await fetch(`${authUrl}/api/shortlist`, { method: 'POST', body: '{}' })).status, 401);
+
+ // Wrong password -> 401
+ const bad = await fetch(`${authUrl}/api/auth/login`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+  body: JSON.stringify({ password: 'wrong' })
+ });
+ assert.equal(bad.status, 401);
+
+ // Brute-force protection -> after 8 failures from same IP, returns 429
+ for (let i = 0; i < 7; i++) {
+  await fetch(`${authUrl}/api/auth/login`, {
+   method: 'POST',
+   headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+   body: JSON.stringify({ password: 'wrong' })
+  });
+ }
+ const locked = await fetch(`${authUrl}/api/auth/login`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+  body: JSON.stringify({ password: 'europa2027-secret' })
+ });
+ assert.equal(locked.status, 429, 'Locked out IP cannot brute force');
+
+ // Valid login from legitimate friend IP -> 200 + signed HttpOnly cookie
+ const good = await fetch(`${authUrl}/api/auth/login`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.10' },
+  body: JSON.stringify({ password: 'europa2027-secret' })
+ });
+ assert.equal(good.status, 200);
+ const setCookie = good.headers.get('set-cookie') || '';
+ assert.ok(setCookie.includes('dez_session=') && setCookie.includes('HttpOnly'));
+ const cookiePair = setCookie.split(';')[0];
+
+ // Authenticated request now succeeds
+ const authedGroup = await fetch(`${authUrl}/api/group`, { headers: { Cookie: cookiePair } });
+ assert.equal(authedGroup.status, 200);
+
+ // Tampered cookie is rejected
+ const tampered = await fetch(`${authUrl}/api/group`, { headers: { Cookie: cookiePair + 'x' } });
+ assert.equal(tampered.status, 401);
+} finally {
+ await new Promise(resolve => s3.close(resolve));
+ await fs.rm(tmpDir3, { recursive: true, force: true });
+}
+
+console.log('Server, auth gate, rate limits, live stays search, caching, and group sync tests passed.');

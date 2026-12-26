@@ -1911,6 +1911,20 @@ dialog::backdrop {
 }
 
 /* ── Stays / Alojamentos Page & Group Sync Pill ───────────────────────────── */
+body.auth-locked .shell {
+ filter: blur(8px);
+ pointer-events: none;
+ user-select: none;
+}
+.auth-error {
+ font-size: 12.5px;
+ font-weight: 650;
+ color: var(--danger);
+ background: var(--danger-soft);
+ border: 1px solid var(--danger-border);
+ padding: 9px 12px;
+ border-radius: 9px;
+}
 .server-pill {
  display: inline-flex;
  align-items: center;
@@ -1925,6 +1939,12 @@ dialog::backdrop {
  white-space: nowrap;
  transition: filter 0.14s ease;
 }
+.server-pill.locked {
+ border-color: var(--accent-border);
+ background: var(--accent-soft);
+ color: var(--accent);
+}
+.server-pill.locked i { background: var(--accent); }
 .server-pill:hover { filter: brightness(0.96); }
 .server-pill i {
  width: 7px;

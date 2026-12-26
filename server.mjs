@@ -38,6 +38,9 @@ const MIME = {
  '.ico': 'image/x-icon'
 };
 
+const SESSION_COOKIE = 'dez_session';
+const SESSION_TTL_MS = 60 * 24 * 3600 * 1000; // 60 days
+
 const clean = (s, n = 120) => String(s ?? '').trim().slice(0, n);
 const safeUrl = u => {
  const s = clean(u, 500);
@@ -47,6 +50,66 @@ const clampNum = (v, min, max, d) => {
  const n = Number(v);
  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
 };
+const sha256 = str => crypto.createHash('sha256').update(String(str ?? ''), 'utf8').digest();
+
+function parseCookies(header) {
+ const out = {};
+ if (!header) return out;
+ for (const part of String(header).split(';')) {
+  const eq = part.indexOf('=');
+  if (eq < 1) continue;
+  const k = part.slice(0, eq).trim();
+  const v = part.slice(eq + 1).trim();
+  out[k] = v;
+ }
+ return out;
+}
+
+function clientIp(req) {
+ const remote = req.socket?.remoteAddress || 'unknown';
+ const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+ if (isLoopback && req.headers['x-forwarded-for']) {
+  return String(req.headers['x-forwarded-for']).split(',')[0].trim() || remote;
+ }
+ return remote;
+}
+
+function createRateLimiter(maxHits, windowMs) {
+ const buckets = new Map();
+ return {
+  check(key) {
+   const now = Date.now();
+   const hits = (buckets.get(key) || []).filter(t => now - t < windowMs);
+   if (hits.length >= maxHits) {
+    buckets.set(key, hits);
+    return false;
+   }
+   hits.push(now);
+   buckets.set(key, hits);
+   if (buckets.size > 2000) {
+    for (const [k, arr] of buckets) {
+     if (!arr.length || now - arr[arr.length - 1] >= windowMs) buckets.delete(k);
+    }
+   }
+   return true;
+  },
+  peekAllowed(key) {
+   const now = Date.now();
+   const hits = (buckets.get(key) || []).filter(t => now - t < windowMs);
+   buckets.set(key, hits);
+   return hits.length < maxHits;
+  },
+  record(key) {
+   const now = Date.now();
+   const hits = (buckets.get(key) || []).filter(t => now - t < windowMs);
+   hits.push(now);
+   buckets.set(key, hits);
+  },
+  reset(key) {
+   buckets.delete(key);
+  }
+ };
+}
 
 export function buildPlatformLinks({ name, country, checkin, checkout, people = 10 }) {
  const place = [name, country].filter(Boolean).join(', ');
@@ -163,7 +226,6 @@ async function fetchSerpApiStays({ serpApiKey, fetchImpl, cityObj, name, country
     pricePerPersonNight = unitRate ? Math.max(10, Math.round((unitRate * units) / people)) : est.airbnb;
     unitsLabel = units > 1 ? `${units} apartamentos (${Math.ceil(people / units)} pess./unid.)` : `1 alojamento inteiro (${people} pess.)`;
    } else if (mode === 'hostel') {
-    // Google Hotels queries for 2 adults return a 2-bed / twin private room total
     pricePerPersonNight = unitRate ? Math.max(10, Math.round(unitRate / 2)) : est.hostel;
     unitsLabel = `Dormitório / camas para ${people} pess.`;
    } else {
@@ -278,7 +340,6 @@ async function fetchOverpassStays({ fetchImpl, cityObj, name, country, lat, lon,
 
  scored.sort((a, b) => b.score - a.score || a.distKm - b.distKm);
 
- // Balanced mix in 'all' mode
  const buckets = { hostel: [], airbnb: [], hotel: [] };
  for (const item of scored) buckets[item.mappedKind].push(item);
  const picked = kind === 'all'
@@ -288,7 +349,7 @@ async function fetchOverpassStays({ fetchImpl, cityObj, name, country, lat, lon,
  return picked.map((item) => {
   const { tags, title, mappedKind, stars, distKm } = item;
   const seed = hashSeed(`${title}:${cityObj.id}`);
-  const jitter = ((seed % 19) - 9) / 100; // -9% .. +9%
+  const jitter = ((seed % 19) - 9) / 100;
   const starFactor = mappedKind === 'hotel' && stars ? 0.8 + stars * 0.11 : 1;
   const centerFactor = distKm < 1.2 ? 1.06 : distKm > 3.0 ? 0.92 : 1;
   const base = est[mappedKind] ?? est.hostel;
@@ -404,13 +465,61 @@ function buildFallbackTemplates({ cityObj, name, country, checkin, checkout, nig
 export function createAppServer({
  dataDir = process.env.DATA_DIR || path.join(__dirname, 'data'),
  serpApiKey = process.env.SERPAPI_KEY || '',
+ groupPassword = process.env.GROUP_PASSWORD || '',
  fetchImpl = globalThis.fetch
 } = {}) {
  const storePath = path.join(dataDir, 'group-store.json');
  const cacheDir = path.join(dataDir, 'cache');
+ const secretPath = path.join(dataDir, 'session.secret');
  const sseClients = new Set();
+ const authRequired = Boolean(String(groupPassword).trim());
+ const expectedPassHash = authRequired ? sha256(String(groupPassword).trim()) : null;
+ const loginLimiter = createRateLimiter(8, 15 * 60 * 1000);   // 8 failed attempts / 15 min per IP
+ const searchLimiter = createRateLimiter(30, 10 * 60 * 1000); // 30 uncached searches / 10 min per IP
+ let signingKey = null;
  let writeChain = Promise.resolve();
  let store = null;
+
+ async function ensureSigningKey() {
+  if (signingKey) return signingKey;
+  await fs.mkdir(dataDir, { recursive: true });
+  let rawSecret;
+  try {
+   rawSecret = await fs.readFile(secretPath, 'utf8');
+  } catch {
+   rawSecret = crypto.randomBytes(32).toString('hex');
+   await fs.writeFile(secretPath, rawSecret, { encoding: 'utf8', mode: 0o600 });
+  }
+  signingKey = crypto.createHmac('sha256', rawSecret.trim()).update(`dez-auth:${String(groupPassword).trim()}`).digest();
+  return signingKey;
+ }
+
+ async function issueSessionToken() {
+  const key = await ensureSigningKey();
+  const exp = Date.now() + SESSION_TTL_MS;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${exp}.${nonce}`;
+  const sig = crypto.createHmac('sha256', key).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+ }
+
+ async function isAuthenticated(req) {
+  if (!authRequired) return true;
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [expStr, nonce, sig] = parts;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp < Date.now() || !/^[0-9a-f]{16,64}$/.test(nonce)) return false;
+  const key = await ensureSigningKey();
+  const expectedSig = crypto.createHmac('sha256', key).update(`${expStr}.${nonce}`).digest();
+  let actualSig;
+  try { actualSig = Buffer.from(sig, 'base64url'); } catch { return false; }
+  if (actualSig.length !== expectedSig.length) return false;
+  return crypto.timingSafeEqual(actualSig, expectedSig);
+ }
 
  async function ensureStore() {
   if (store) return store;
@@ -466,11 +575,13 @@ export function createAppServer({
   }
  }
 
- function sendJson(res, code, obj) {
+ function sendJson(res, code, obj, extraHeaders = {}) {
   const body = JSON.stringify(obj);
   res.writeHead(code, {
    'Content-Type': 'application/json; charset=utf-8',
-   'Cache-Control': 'no-store'
+   'Cache-Control': 'no-store',
+   'X-Robots-Tag': 'noindex, nofollow',
+   ...extraHeaders
   });
   res.end(body);
  }
@@ -487,7 +598,7 @@ export function createAppServer({
   return text ? JSON.parse(text) : {};
  }
 
- async function handleStaysSearch(urlObj, res) {
+ async function handleStaysSearch(req, urlObj, res) {
   const cityId = clean(urlObj.searchParams.get('city') || 'london', 60);
   const catalogCity = CITIES[cityId];
   const name = clean(urlObj.searchParams.get('name') || catalogCity?.name || 'Londres', 60);
@@ -532,6 +643,14 @@ export function createAppServer({
      return sendJson(res, 200, { ...cached, cached: true, links, estimates });
     }
    } catch { /* cache miss */ }
+  }
+
+  // Rate-limit uncached external API fetches per IP so bots/scripts cannot exhaust quota
+  if (!searchLimiter.check(clientIp(req))) {
+   return sendJson(res, 429, {
+    ok: false,
+    error: 'Limite temporário de novas pesquisas atingido. Tenta novamente dentro de alguns minutos.'
+   });
   }
 
   let items = [];
@@ -594,10 +713,15 @@ export function createAppServer({
  }
 
  async function serveStatic(pathname, res) {
+  if (pathname === '/robots.txt') {
+   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow' });
+   res.end('User-agent: *\nDisallow: /\n');
+   return;
+  }
   const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const resolved = path.resolve(DIST_DIR, rel);
   if (!resolved.startsWith(DIST_DIR + path.sep) && resolved !== path.join(DIST_DIR, 'index.html')) {
-   res.writeHead(403);
+   res.writeHead(403, { 'X-Robots-Tag': 'noindex, nofollow' });
    res.end('Forbidden');
    return;
   }
@@ -606,11 +730,12 @@ export function createAppServer({
    const ext = path.extname(resolved).toLowerCase();
    res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? 'public, max-age=86400' : 'no-cache'
+    'Cache-Control': ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? 'public, max-age=86400' : 'no-cache',
+    'X-Robots-Tag': 'noindex, nofollow'
    });
    res.end(data);
   } catch {
-   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow' });
    res.end('Not found');
   }
  }
@@ -621,10 +746,21 @@ export function createAppServer({
    const { pathname } = urlObj;
 
    if (pathname === '/api/status' && req.method === 'GET') {
+    const authed = await isAuthenticated(req);
+    if (authRequired && !authed) {
+     return sendJson(res, 200, {
+      ok: true,
+      mode: 'server',
+      authRequired: true,
+      authenticated: false
+     });
+    }
     const s = await ensureStore();
     return sendJson(res, 200, {
      ok: true,
      mode: 'server',
+     authRequired,
+     authenticated: true,
      livePricing: Boolean(serpApiKey),
      provider: serpApiKey ? 'serpapi_google_hotels' : 'osm_overpass',
      revision: s.revision,
@@ -634,13 +770,46 @@ export function createAppServer({
     });
    }
 
+   if (pathname === '/api/auth/login' && req.method === 'POST') {
+    if (!authRequired) return sendJson(res, 200, { ok: true, authenticated: true });
+    const ip = clientIp(req);
+    if (!loginLimiter.peekAllowed(ip)) {
+     return sendJson(res, 429, { ok: false, error: 'Demasiadas tentativas falhadas. Aguarda 15 minutos.' });
+    }
+    const body = await readBody(req, 16_000);
+    const inputHash = sha256(String(body.password ?? '').trim());
+    if (!crypto.timingSafeEqual(inputHash, expectedPassHash)) {
+     loginLimiter.record(ip);
+     return sendJson(res, 401, { ok: false, error: 'Palavra-passe incorreta.' });
+    }
+    loginLimiter.reset(ip);
+    const token = await issueSessionToken();
+    const isHttps = req.headers['x-forwarded-proto'] === 'https';
+    const cookie = `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+    return sendJson(res, 200, { ok: true, authenticated: true }, { 'Set-Cookie': cookie });
+   }
+
+   if (pathname === '/api/auth/logout' && req.method === 'POST') {
+    const cookie = `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+    return sendJson(res, 200, { ok: true, authenticated: false }, { 'Set-Cookie': cookie });
+   }
+
+   // Gate all other /api/* endpoints when GROUP_PASSWORD is configured
+   if (pathname.startsWith('/api/')) {
+    const authed = await isAuthenticated(req);
+    if (!authed) {
+     return sendJson(res, 401, { ok: false, authRequired: true, error: 'Introduz a palavra-passe do grupo.' });
+    }
+   }
+
    if (pathname === '/api/events' && req.method === 'GET') {
     await ensureStore();
     res.writeHead(200, {
      'Content-Type': 'text/event-stream; charset=utf-8',
      'Cache-Control': 'no-cache, no-transform',
      'Connection': 'keep-alive',
-     'X-Accel-Buffering': 'no'
+     'X-Accel-Buffering': 'no',
+     'X-Robots-Tag': 'noindex, nofollow'
     });
     res.write(`event: connected\ndata: ${JSON.stringify({ revision: store.revision, clients: sseClients.size + 1 })}\n\n`);
     sseClients.add(res);
@@ -735,7 +904,7 @@ export function createAppServer({
 
    if (pathname === '/api/stays/search' && req.method === 'GET') {
     await ensureStore();
-    return await handleStaysSearch(urlObj, res);
+    return await handleStaysSearch(req, urlObj, res);
    }
 
    if (req.method === 'GET' || req.method === 'HEAD') {
@@ -760,7 +929,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const mode = process.env.SERPAPI_KEY
    ? 'Google Hotels & Vacation Rentals (SERPAPI_KEY ativa)'
    : 'OpenStreetMap Overpass + Links diretos (sem chave API)';
+  const authNote = String(process.env.GROUP_PASSWORD || '').trim()
+   ? 'Ativa (GROUP_PASSWORD configurada · sessão 60 dias)'
+   : 'DESATIVADA (define GROUP_PASSWORD no .env para bloquear bots)';
   console.log(`Dez pela Europa a correr em http://localhost:${port}`);
   console.log(`Pesquisa de alojamentos: ${mode}`);
+  console.log(`Proteção por palavra-passe: ${authNote}`);
  });
 }

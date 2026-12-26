@@ -69,7 +69,8 @@ let nickname=(()=>{try{return localStorage.getItem(nickKey)||'Amigo'}catch{retur
 const clientId=uid();
 
 let page='planner',scope='person',model,toastTimer,undoState=null,map,sorter;
-let serverInfo={connected:false,livePricing:false,provider:'local',revision:0};
+let serverInfo={connected:false,authRequired:false,locked:false,livePricing:false,provider:'local',revision:0};
+let eventSource=null;
 let syncTimer=null;
 let staysStopId=null,staysFilter='all',staysSplit=false,staysSort='rec',staysSearchSeq=0,staysLastData=null,staysLoading=false;
 
@@ -94,13 +95,14 @@ function persist(pushServer=false){
 }
 
 async function pushGroupState(){
- if(!serverInfo.connected)return;
+ if(!serverInfo.connected||serverInfo.locked)return;
  try{
   const res=await fetch('/api/group',{
    method:'PUT',
    headers:{'Content-Type':'application/json'},
    body:JSON.stringify({plan:state,saved,author:nickname,clientId})
   });
+  if(res.status===401){lockForAuth();return;}
   if(res.ok){
    const data=await res.json();
    if(data.revision)serverInfo.revision=data.revision;
@@ -109,8 +111,10 @@ async function pushGroupState(){
 }
 
 async function pullGroupState(){
+ if(serverInfo.locked)return;
  try{
   const res=await fetch('/api/group');
+  if(res.status===401){lockForAuth();return;}
   if(!res.ok)return;
   const data=await res.json();
   if(!data.ok)return;
@@ -123,50 +127,139 @@ async function pullGroupState(){
  }catch{}
 }
 
+function startSSE(){
+ if(eventSource||!serverInfo.connected||serverInfo.locked)return;
+ eventSource=new EventSource('/api/events');
+ eventSource.addEventListener('sync',e=>{
+  try{
+   const msg=JSON.parse(e.data||'{}');
+   if(msg.clientId&&msg.clientId===clientId)return;
+   if(msg.revision&&msg.revision<=serverInfo.revision)return;
+   pullGroupState();
+  }catch{}
+ });
+}
+
+function stopSSE(){
+ if(eventSource){eventSource.close();eventSource=null;}
+}
+
+function lockForAuth(){
+ stopSSE();
+ serverInfo.locked=true;
+ document.body.classList.add('auth-locked');
+ updateServerBadge();
+ authDialog();
+}
+
+async function completeAuthUnlock(){
+ const res=await fetch('/api/status',{cache:'no-store'});
+ if(!res.ok)return;
+ const status=await res.json();
+ if(!status?.ok||status.authenticated===false)return;
+ serverInfo={
+  connected:true,
+  authRequired:Boolean(status.authRequired),
+  locked:false,
+  livePricing:Boolean(status.livePricing),
+  provider:status.provider||'osm_overpass',
+  revision:status.revision||1
+ };
+ document.body.classList.remove('auth-locked');
+ updateServerBadge();
+ if(!imported)await pullGroupState();
+ else await pushGroupState();
+ if(page==='stays'){staysLastData=null;fetchStaysForCurrentStop();}
+ if(document.readyState==='complete')setTimeout(startSSE,350);
+ else window.addEventListener('load',()=>setTimeout(startSSE,350),{once:true});
+}
+
 async function initServerSync(){
  try{
   const res=await fetch('/api/status',{cache:'no-store'});
   if(!res.ok)return;
   const status=await res.json();
   if(!status?.ok)return;
-  serverInfo={connected:true,livePricing:Boolean(status.livePricing),provider:status.provider,revision:status.revision||1};
-  updateServerBadge();
-  if(!imported)await pullGroupState();
-  else await pushGroupState();
-  if(page==='stays')fetchStaysForCurrentStop();
-
-  const connectSSE=()=>{
-   const es=new EventSource('/api/events');
-   es.addEventListener('sync',e=>{
-    try{
-     const msg=JSON.parse(e.data||'{}');
-     if(msg.clientId&&msg.clientId===clientId)return;
-     if(msg.revision&&msg.revision<=serverInfo.revision)return;
-     pullGroupState();
-    }catch{}
-   });
-  };
-  if(document.readyState==='complete')setTimeout(connectSSE,400);
-  else window.addEventListener('load',()=>setTimeout(connectSSE,400),{once:true});
+  serverInfo.connected=true;
+  serverInfo.authRequired=Boolean(status.authRequired);
+  if(status.authRequired&&!status.authenticated){
+   lockForAuth();
+   return;
+  }
+  await completeAuthUnlock();
  }catch{/* running in static/GitHub Pages mode */}
 }
 
 function updateServerBadge(){
  const badge=$('serverBadge');if(!badge)return;
  badge.classList.toggle('hidden',!serverInfo.connected);
+ badge.classList.toggle('locked',Boolean(serverInfo.locked));
  if(serverInfo.connected){
-  $('serverBadgeText').textContent='Grupo · '+nickname;
-  badge.title='Ligado ao servidor do grupo ('+(serverInfo.livePricing?'Google Hotels ao vivo':'OpenStreetMap + links diretos')+') — clica para mudar o teu nome';
+  $('serverBadgeText').textContent=serverInfo.locked?'Bloqueado':'Grupo · '+nickname;
+  badge.title=serverInfo.locked?'Introduz a palavra-passe do grupo':'Ligado ao servidor do grupo ('+(serverInfo.livePricing?'Google Hotels ao vivo':'OpenStreetMap + links diretos')+') — clica para definições';
  }
 }
 
+function authDialog(){
+ openModal('Acesso do grupo','Este planeador privado está protegido por palavra-passe contra acessos externos e bots.',
+  '<form id="authForm" class="modal-pad modal-form">'+
+   '<div id="authError" class="auth-error hidden"></div>'+
+   '<label class="field">O teu nome (para votos e favoritos)<input type="text" name="nick" maxlength="30" required value="'+esc(nickname==='Amigo'?'':nickname)+'" placeholder="Ex.: Marcelo" autocomplete="name"></label>'+
+   '<label class="field">Palavra-passe do grupo<input type="password" name="password" id="authPass" required placeholder="Introduz a palavra-passe..." autocomplete="current-password"></label>'+
+   '<div class="modal-note">A sessão fica guardada neste navegador durante 60 dias para não precisares de voltar a introduzir a palavra-passe.</div>'+
+   '<div class="modal-actions"><button class="btn primary block" type="submit" id="authSubmit">Entrar no planeador</button></div>'+
+  '</form>');
+ $('modalClose').classList.add('hidden');
+ setTimeout(()=>$('authPass')?.focus(),30);
+ $('authForm').onsubmit=async e=>{
+  e.preventDefault();
+  const f=new FormData(e.target);
+  const errBox=$('authError'),btn=$('authSubmit');
+  errBox.classList.add('hidden');
+  btn.disabled=true;
+  try{
+   const res=await fetch('/api/auth/login',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({password:f.get('password')})
+   });
+   const data=await res.json();
+   if(!res.ok||!data.ok){
+    errBox.textContent=data?.error||'Palavra-passe incorreta.';
+    errBox.classList.remove('hidden');
+    $('authPass').select();
+    btn.disabled=false;
+    return;
+   }
+   nickname=(f.get('nick')||'').toString().trim().slice(0,30)||'Amigo';
+   try{localStorage.setItem(nickKey,nickname);}catch{}
+   serverInfo.locked=false;
+   $('modalClose').classList.remove('hidden');
+   closeModal();
+   await completeAuthUnlock();
+   toast('Bem-vindo, '+nickname+'!');
+  }catch{
+   errBox.textContent='Não foi possível contactar o servidor.';
+   errBox.classList.remove('hidden');
+   btn.disabled=false;
+  }
+ };
+}
+
 function serverSettingsDialog(){
+ if(serverInfo.locked){authDialog();return;}
  openModal('Servidor privado do grupo','Todas as alterações e favoritos de alojamento são sincronizados em tempo real entre amigos.',
   '<form id="nickForm" class="modal-pad modal-form">'+
    '<label class="field">O teu nome (para votos e favoritos)<input type="text" name="nick" maxlength="30" required value="'+esc(nickname)+'" placeholder="Ex.: Marcelo"></label>'+
-   '<div class="modal-note"><strong>Estado da pesquisa de alojamentos:</strong> '+(serverInfo.livePricing?'Preços e fotos ao vivo ativos via <b>Google Hotels & Vacation Rentals (SerpApi)</b>.':'Diretório de propriedades reais ativo via <b>OpenStreetMap Overpass</b> + links diretos Airbnb/Booking/Hostelworld. Para ativar preços e fotos em tempo real no servidor, define <code>SERPAPI_KEY</code> no ficheiro <code>.env</code>.')+'</div>'+
-   '<div class="modal-actions"><button class="btn primary" type="submit">Guardar nome</button></div>'+
+   '<div class="modal-note"><strong>Pesquisa de alojamentos:</strong> '+(serverInfo.livePricing?'Preços e fotos ao vivo ativos via <b>Google Hotels & Vacation Rentals (SerpApi)</b>.':'Diretório de propriedades reais ativo via <b>OpenStreetMap Overpass</b> + links diretos Airbnb/Booking/Hostelworld. Para ativar preços e fotos em tempo real, define <code>SERPAPI_KEY</code> no ficheiro <code>.env</code>.')+'<br><strong>Proteção anti-bot:</strong> '+(serverInfo.authRequired?'Palavra-passe do grupo ativa (sessão de 60 dias).':'Sem palavra-passe configurada (define <code>GROUP_PASSWORD</code> no <code>.env</code>).')+'</div>'+
+   '<div class="modal-actions">'+(serverInfo.authRequired?'<button class="btn danger" type="button" id="logoutBtn">Terminar sessão</button>':'')+'<button class="btn primary" type="submit">Guardar nome</button></div>'+
   '</form>');
+ if($('logoutBtn'))$('logoutBtn').onclick=async()=>{
+  await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});
+  closeModal();
+  lockForAuth();
+  toast('Sessão terminada.');
+ };
  $('nickForm').onsubmit=e=>{
   e.preventDefault();
   nickname=(new FormData(e.target).get('nick')||'').toString().trim().slice(0,30)||'Amigo';
@@ -361,6 +454,7 @@ async function fetchStaysForCurrentStop(forceRefresh=false){
  });
  try{
   const res=await fetch('/api/stays/search?'+params.toString());
+  if(res.status===401){lockForAuth();return;}
   if(!res.ok)throw new Error('offline');
   const data=await res.json();
   if(seq!==staysSearchSeq)return;
@@ -796,12 +890,14 @@ function renderAlerts(){
 
 function openModal(title,sub,content){
  $('modalTitle').textContent=title;$('modalSub').textContent=sub;$('modalBody').innerHTML=content;
+ $('modalClose').classList.toggle('hidden',Boolean(serverInfo.locked));
  if(!$('modal').open)$('modal').showModal();
  $('modal').scrollTop=0;
 }
-const closeModal=()=>$('modal').close();
+const closeModal=()=>{if(!serverInfo.locked)$('modal').close();};
 $('modalClose').onclick=closeModal;
-$('modal').addEventListener('click',e=>{if(e.target===$('modal')){const r=$('modal').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal()}});
+$('modal').addEventListener('cancel',e=>{if(serverInfo.locked)e.preventDefault();});
+$('modal').addEventListener('click',e=>{if(serverInfo.locked)return;if(e.target===$('modal')){const r=$('modal').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal()}});
 
 function showAdd(){
  openModal('Adicionar destino','Escolhe uma cidade do catálogo. Será acrescentada ao fim do roteiro.','<div class="modal-search"><input type="search" id="citySearch" placeholder="Pesquisar cidade ou país..." aria-label="Pesquisar destino" autocomplete="off"></div><div id="cityOptions" class="city-options"></div><div class="modal-pad" style="padding-top:0"><button type="button" class="btn secondary block" id="customFromAdd">+ Cidade fora do catálogo</button></div>');
