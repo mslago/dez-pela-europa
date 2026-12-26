@@ -67,28 +67,6 @@ let savedRaw=loadLocal(savedKey,[]),saved=Array.isArray(savedRaw)?savedRaw.filte
 let shortlistRaw=loadLocal(shortlistKey,[]),shortlist=Array.isArray(shortlistRaw)?shortlistRaw.filter(x=>x&&x.id&&x.city):[];
 let nickname=(()=>{try{return localStorage.getItem(nickKey)||'Amigo'}catch{return 'Amigo'}})();
 const clientId=uid();
-const proposalOwnerKey='dez-europa-proposal-owner-v1';
-// Keep the credential separate from plan exports and public data. Never derive
-// it from a nickname or send it to external accommodation platforms.
-function proposalOwnerToken(){
- try{
-  let token=localStorage.getItem(proposalOwnerKey);
-  if(!/^[a-f0-9]{64}$/.test(token||'')){
-   token=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
-   localStorage.setItem(proposalOwnerKey,token);
-  }
-  return localStorage.getItem(proposalOwnerKey);
- }catch{return null;}
-}
-function proposalHeaders(json=false){
- const headers=json?{'Content-Type':'application/json'}:{};
- const token=proposalOwnerToken();
- if(token)headers['X-Proposal-Owner']=token;
- return headers;
-}
-function canDeleteSaved(item){
- return serverInfo.connected?item?.canDelete===true:!item?.shared;
-}
 
 let page='planner',scope='person',model,toastTimer,undoState=null,map,sorter;
 let serverInfo={connected:false,authRequired:false,locked:false,livePricing:false,provider:'local',revision:0};
@@ -142,7 +120,7 @@ async function syncGroup(){
  if(!serverInfo.connected||serverInfo.locked||syncRunning)return;
  clearTimeout(syncTimer);syncRequested=false;syncRunning=true;
  try{
-  const res=await fetch('/api/group',{cache:'no-store',headers:proposalHeaders()});
+  const res=await fetch('/api/group',{cache:'no-store'});
   if(res.status===401){lockForAuth();return;}
   if(!res.ok)throw new Error('sync');
   const data=await res.json();
@@ -306,7 +284,7 @@ function serverSettingsDialog(){
   e.preventDefault();
   nickname=(new FormData(e.target).get('nick')||'').toString().trim().slice(0,30)||'Amigo';
   try{localStorage.setItem(nickKey,nickname);}catch{}
-  updateServerBadge();closeModal();if(page==='stays')renderStays();
+  updateServerBadge();closeModal();if(page==='stays')renderStays();if(page==='saved')renderSaved();
   toast('Nome atualizado para '+nickname+'.');
  };
 }
@@ -1151,7 +1129,7 @@ function saveDialog(){
     '<label class="field">Proposto por<input type="text" name="author" required maxlength="30" value="'+esc(nickname==='Amigo'?'':nickname)+'" placeholder="Ex.: Marcelo"></label>'+
    '</div>'+
    '<label class="field">Nota curta (opcional)<input type="text" name="notes" maxlength="160" placeholder="Ex.: Sem voos internos e 4 dias em Budapeste"></label>'+
-   '<div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Fica visível para todos. Podes continuar a editar o teu itinerário sem alterar esta proposta. Só poderás eliminar a proposta neste navegador.':'Guardado neste dispositivo.')+'</div>'+
+   '<div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Fica visível para todos. Podes continuar a editar o teu itinerário sem alterar esta proposta.':'Guardado neste dispositivo.')+'</div>'+
    '<div class="modal-actions"><button class="btn primary" type="submit">Guardar proposta</button></div>'+
   '</form>');
  $('saveForm').onsubmit=async e=>{
@@ -1166,11 +1144,10 @@ function saveDialog(){
   const item={id:uid(),name,author,notes,votes:[author],date:new Date().toISOString(),state:{...structuredClone(state),name}};
   closeModal();
   if(serverInfo.connected&&!serverInfo.locked){
-   if(!proposalOwnerToken()){toast('Permite guardar dados neste navegador para publicares propostas.');return;}
    try{
     const res=await fetch('/api/saved',{
      method:'POST',
-     headers:proposalHeaders(true),
+     headers:{'Content-Type':'application/json'},
      body:JSON.stringify({item,author,clientId})
     });
     if(res.status===401){lockForAuth();return;}
@@ -1194,7 +1171,7 @@ async function voteSavedPlan(id){
   try{
    const res=await fetch('/api/saved/vote',{
     method:'POST',
-    headers:proposalHeaders(true),
+    headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id,author:nickname,clientId})
    });
    if(res.status===401){lockForAuth();return;}
@@ -1214,14 +1191,20 @@ async function voteSavedPlan(id){
  persist();render(false);
 }
 
+// Nicknames are used as friendly identity labels in the trusted group.
+function canDeleteSaved(item){
+ const name=value=>String(value||'').trim().normalize('NFC').toLowerCase();
+ return Boolean(item&&name(nickname)&&name(item.author||'Grupo')===name(nickname));
+}
+
 async function deleteSavedPlan(id){
  const item=saved.find(x=>x.id===id);
- if(!item||!canDeleteSaved(item)){toast('Só podes eliminar as tuas propostas.');return;}
+ if(!canDeleteSaved(item)){toast('Só podes eliminar as tuas propostas.');return;}
  if(serverInfo.connected&&!serverInfo.locked){
   try{
-   const res=await fetch('/api/saved/'+encodeURIComponent(id),{method:'DELETE',headers:proposalHeaders()});
+   const res=await fetch('/api/saved/'+encodeURIComponent(id),{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:nickname,clientId})});
    if(res.status===401){lockForAuth();return;}
-   if(res.status===403){toast('Não tens permissão para eliminar esta proposta.');pullGroupState();return;}
+   if(res.status===403){toast('Só o autor pode eliminar esta proposta.');pullGroupState();return;}
    if(res.ok){
     const data=await res.json();
     if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;saved=data.saved;}
