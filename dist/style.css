@@ -1658,6 +1658,95 @@ select {
 .catalog-notes p { margin: 8px 0 14px; color: var(--text-soft); max-width: 880px; font-size: 13.5px; }
 
 /* ── Saved Plans Page ─────────────────────────────────────────────────────── */
+.saved-filters {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 10px;
+ flex-wrap: wrap;
+ margin-bottom: 14px;
+}
+.saved-filters:empty { display: none; }
+.author-filter-pills {
+ display: flex;
+ flex-wrap: wrap;
+ gap: 7px;
+ align-items: center;
+}
+.author-filter-btn {
+ display: inline-flex;
+ align-items: center;
+ gap: 6px;
+ padding: 6px 12px;
+ border-radius: 99px;
+ border: 1px solid var(--border-strong);
+ background: var(--panel);
+ color: var(--text-soft);
+ font-size: 12.5px;
+ font-weight: 700;
+ transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.author-filter-btn:hover { border-color: var(--accent); color: var(--text); }
+.author-filter-btn.active {
+ border-color: var(--accent);
+ background: var(--accent-soft);
+ color: var(--accent);
+}
+.author-pill {
+ display: inline-flex;
+ align-items: center;
+ gap: 6px;
+ padding: 3px 9px 3px 4px;
+ border-radius: 99px;
+ font-size: 12px;
+ font-weight: 750;
+ background: var(--surface-alt);
+ color: var(--text);
+ border: 1px solid var(--divider);
+ white-space: nowrap;
+}
+.author-avatar {
+ width: 20px;
+ height: 20px;
+ border-radius: 50%;
+ display: grid;
+ place-items: center;
+ font-size: 10.5px;
+ font-weight: 800;
+ color: #fff;
+ flex-shrink: 0;
+ text-transform: uppercase;
+}
+.saved-author-row {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 8px;
+}
+.saved-author-meta {
+ display: flex;
+ align-items: center;
+ gap: 8px;
+ min-width: 0;
+ flex-wrap: wrap;
+}
+.saved-note {
+ font-size: 12.5px;
+ color: var(--text-soft);
+ background: var(--surface);
+ border-left: 2.5px solid var(--border-strong);
+ padding: 6px 10px;
+ border-radius: 0 7px 7px 0;
+ line-height: 1.4;
+}
+.preset-section-label {
+ font-size: 11px;
+ font-weight: 800;
+ text-transform: uppercase;
+ letter-spacing: 0.08em;
+ color: var(--muted);
+ margin-top: 8px;
+}
 .saved-grid {
  display: grid;
  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));

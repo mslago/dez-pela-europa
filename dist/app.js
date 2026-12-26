@@ -73,6 +73,23 @@ let serverInfo={connected:false,authRequired:false,locked:false,livePricing:fals
 let eventSource=null;
 let syncTimer=null;
 let staysStopId=null,staysFilter='all',staysSplit=false,staysSort='rec',staysSearchSeq=0,staysLastData=null,staysLoading=false;
+let savedAuthorFilter='all',savedSort='recent';
+
+const AUTHOR_COLORS=['#d8552b','#0f766e','#2563eb','#7c4dff','#c26a0c','#2f855a','#b83280','#0284c7','#9333ea','#b45309'];
+function authorColor(name){
+ const s=String(name||'Grupo').toLowerCase().trim();
+ let h=0;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;
+ return AUTHOR_COLORS[h%AUTHOR_COLORS.length];
+}
+function authorBadge(name){
+ const label=String(name||'Grupo').trim()||'Grupo';
+ const initial=label.charAt(0).toUpperCase();
+ return '<span class="author-pill"><span class="author-avatar" style="background:'+authorColor(label)+'">'+esc(initial)+'</span>'+esc(label)+'</span>';
+}
+function savedDateFmt(iso){
+ if(!iso)return '';
+ try{return new Intl.DateTimeFormat('pt-PT',{day:'numeric',month:'short'}).format(new Date(iso)).replace(/\./g,'');}catch{return '';}
+}
 
 window.addEventListener('site-theme-change',e=>map?.setTheme(e.detail));
 let imported=false;
@@ -1029,13 +1046,29 @@ function settingsDialog(){
 }
 
 function presetDialog(){
- openModal('Percursos sugeridos','Escolhe um ponto de partida. Guarda uma versão do plano atual se quiseres compará-lo depois.',
-  '<div class="modal-pad choice-list">'+PRESETS.map(p=>{
-   const m=compute(preset(p.id,state));
-   const route=p.stops.map(([c,n])=>CITIES[c].name+' '+n+'n').join(' · ');
-   return '<button type="button" class="choice" data-preset="'+p.id+'"><span class="choice-main"><span><strong>'+esc(p.name)+(p.tag?' <span class="in-route-pill">'+esc(p.tag)+'</span>':'')+'</strong><small>'+esc(route)+'</small></span></span><span class="choice-price"><b>'+money(m.withMargin)+'</b><small>'+m.days+' dias · '+p.stops.length+' cid.</small></span></button>';
-  }).join('')+'<button type="button" class="btn secondary block" id="blankPlan">Começar sem destinos</button></div>');
+ const groupChoices=saved.length
+  ?'<div class="preset-section-label">Propostas guardadas pelo grupo ('+saved.length+')</div>'+saved.slice(0,12).map(x=>{
+   const s=normalize(x.state),m=compute(s);
+   const route=m.stops.map(t=>t.c.name+' '+t.nights+'n').join(' · ')||'Sem destinos';
+   return '<button type="button" class="choice" data-load-preset-saved="'+esc(x.id)+'"><span class="choice-main"><span><strong>'+esc(x.name)+' '+authorBadge(x.author||'Grupo')+'</strong><small>'+esc(route)+'</small></span></span><span class="choice-price"><b>'+money(m.withMargin)+'</b><small>'+m.days+' dias · ♥ '+(x.votes?.length||0)+'</small></span></button>';
+  }).join('')
+  :'';
+ openModal('Percursos sugeridos','Escolhe um dos 4 percursos base ou abre uma proposta guardada por alguém do grupo.',
+  '<div class="modal-pad choice-list">'+
+   '<div class="preset-section-label" style="margin-top:0">Percursos base</div>'+
+   PRESETS.map(p=>{
+    const m=compute(preset(p.id,state));
+    const route=p.stops.map(([c,n])=>CITIES[c].name+' '+n+'n').join(' · ');
+    return '<button type="button" class="choice" data-preset="'+p.id+'"><span class="choice-main"><span><strong>'+esc(p.name)+(p.tag?' <span class="in-route-pill">'+esc(p.tag)+'</span>':'')+'</strong><small>'+esc(route)+'</small></span></span><span class="choice-price"><b>'+money(m.withMargin)+'</b><small>'+m.days+' dias · '+p.stops.length+' cid.</small></span></button>';
+   }).join('')+
+   groupChoices+
+   '<button type="button" class="btn secondary block" id="blankPlan" style="margin-top:4px">Começar sem destinos</button>'+
+  '</div>');
  $('modalBody').querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{const p=b.dataset.preset;change(()=>state=preset(p,state),'Percurso carregado.');closeModal()});
+ $('modalBody').querySelectorAll('[data-load-preset-saved]').forEach(b=>b.onclick=()=>{
+  const found=saved.find(x=>x.id===b.dataset.loadPresetSaved);if(!found)return;
+  change(()=>state=normalize(found.state),'Proposta de '+(found.author||'Grupo')+' carregada.');closeModal();
+ });
  $('blankPlan').onclick=()=>{change(()=>{state.stops=[];state.legs={};state.name='Nova viagem'},'Novo plano.');closeModal()};
 }
 
@@ -1052,15 +1085,126 @@ $('catalogSearch').oninput=renderCatalog;
 $('catalogList').onclick=e=>{const p=e.target.closest('[data-price-city]'),a=e.target.closest('[data-catalog-add]');if(p)editCity(p.dataset.priceCity);if(a)addCity(a.dataset.catalogAdd)};
 
 function saveDialog(){
- openModal('Guardar uma versão','Cria uma cópia do teu roteiro e das estimativas atuais.',
-  '<form id="saveForm" class="modal-pad modal-form"><label class="field">Nome do plano<input type="text" name="name" required maxlength="75" value="'+esc(state.name)+'"></label><div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Guardado no servidor partilhado do grupo.':'Guardado neste dispositivo.')+'</div><div class="modal-actions"><button class="btn primary">Guardar versão</button></div></form>');
- $('saveForm').onsubmit=e=>{e.preventDefault();const name=new FormData(e.target).get('name');saved.unshift({id:uid(),name,date:new Date().toISOString(),state:{...structuredClone(state),name}});saved=saved.slice(0,60);persist(true);closeModal();render(false);toast('Versão guardada.')};
+ openModal('Guardar proposta de viagem','Identifica o teu plano para o grupo saber quem o sugeriu e poder votar.',
+  '<form id="saveForm" class="modal-pad modal-form">'+
+   '<div class="field-grid">'+
+    '<label class="field">Nome do plano<input type="text" name="name" required maxlength="75" value="'+esc(state.name)+'"></label>'+
+    '<label class="field">Proposto por<input type="text" name="author" required maxlength="30" value="'+esc(nickname==='Amigo'?'':nickname)+'" placeholder="Ex.: Marcelo"></label>'+
+   '</div>'+
+   '<label class="field">Nota curta (opcional)<input type="text" name="notes" maxlength="160" placeholder="Ex.: Sem voos internos e 4 dias em Budapeste"></label>'+
+   '<div class="modal-note">'+model.days+' dias · '+money(model.withMargin)+' por pessoa · '+state.people+' viajantes. '+(serverInfo.connected?'Fica visível para todo o grupo em tempo real.':'Guardado neste dispositivo.')+'</div>'+
+   '<div class="modal-actions"><button class="btn primary" type="submit">Guardar proposta</button></div>'+
+  '</form>');
+ $('saveForm').onsubmit=async e=>{
+  e.preventDefault();
+  const f=new FormData(e.target);
+  const name=(f.get('name')||'').toString().trim().slice(0,75)||state.name;
+  const author=(f.get('author')||'').toString().trim().slice(0,30)||nickname||'Grupo';
+  const notes=(f.get('notes')||'').toString().trim().slice(0,160);
+  nickname=author;
+  try{localStorage.setItem(nickKey,nickname);}catch{}
+  updateServerBadge();
+  const item={id:uid(),name,author,notes,votes:[author],date:new Date().toISOString(),state:{...structuredClone(state),name}};
+  closeModal();
+  if(serverInfo.connected&&!serverInfo.locked){
+   try{
+    const res=await fetch('/api/saved',{
+     method:'POST',
+     headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({item,author,clientId})
+    });
+    if(res.status===401){lockForAuth();return;}
+    if(res.ok){
+     const data=await res.json();
+     serverInfo.revision=data.revision||serverInfo.revision;
+     saved=data.saved;
+     persist(false);render(false);toast('Proposta de '+author+' guardada para o grupo.');
+     return;
+    }
+   }catch{}
+  }
+  saved.unshift(item);saved=saved.slice(0,60);persist(true);render(false);toast('Proposta guardada.');
+ };
+}
+
+async function voteSavedPlan(id){
+ if(serverInfo.connected&&!serverInfo.locked){
+  try{
+   const res=await fetch('/api/saved/vote',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id,author:nickname,clientId})
+   });
+   if(res.status===401){lockForAuth();return;}
+   if(res.ok){
+    const data=await res.json();
+    serverInfo.revision=data.revision||serverInfo.revision;
+    saved=data.saved;
+    persist(false);render(false);return;
+   }
+  }catch{}
+ }
+ const t=saved.find(x=>x.id===id);if(!t)return;
+ t.votes=Array.isArray(t.votes)?t.votes:[];
+ if(t.votes.includes(nickname))t.votes=t.votes.filter(v=>v!==nickname);
+ else t.votes.push(nickname);
+ persist(true);render(false);
+}
+
+async function deleteSavedPlan(id){
+ if(serverInfo.connected&&!serverInfo.locked){
+  try{
+   const res=await fetch('/api/saved/'+encodeURIComponent(id),{method:'DELETE'});
+   if(res.status===401){lockForAuth();return;}
+   if(res.ok){
+    const data=await res.json();
+    serverInfo.revision=data.revision||serverInfo.revision;
+    saved=data.saved;
+    persist(false);render(false);toast('Proposta eliminada.');return;
+   }
+  }catch{}
+ }
+ saved=saved.filter(x=>x.id!==id);persist(true);render(false);toast('Proposta eliminada.');
 }
 
 function renderSaved(){
  const currentTotal=model.withMargin;
- $('savedList').innerHTML=saved.length?saved.map(x=>{
-  const s=normalize(x.state),m=compute(s);
+ const authorsMap=new Map();
+ for(const x of saved){
+  const a=(x.author||'Grupo').trim()||'Grupo';
+  authorsMap.set(a,(authorsMap.get(a)||0)+1);
+ }
+ if(savedAuthorFilter!=='all'&&!authorsMap.has(savedAuthorFilter))savedAuthorFilter='all';
+
+ const filterBar=$('savedFilters');
+ if(filterBar){
+  if(saved.length){
+   const authorPills=[
+    '<button type="button" class="author-filter-btn '+(savedAuthorFilter==='all'?'active':'')+'" data-saved-author="all">Todos ('+saved.length+')</button>',
+    ...[...authorsMap.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt')).map(([a,cnt])=>
+     '<button type="button" class="author-filter-btn '+(savedAuthorFilter===a?'active':'')+'" data-saved-author="'+esc(a)+'"><span class="author-avatar" style="background:'+authorColor(a)+';width:17px;height:17px;font-size:9.5px">'+esc(a.charAt(0))+'</span>'+esc(a)+' ('+cnt+')</button>'
+    )
+   ].join('');
+   filterBar.innerHTML='<div class="author-filter-pills" role="group" aria-label="Filtrar por autor">'+authorPills+'</div>'+
+    '<select id="savedSortSelect" aria-label="Ordenar propostas" style="width:auto;min-height:34px;padding:6px 28px 6px 10px;font-size:12.5px">'+
+     '<option value="recent" '+(savedSort==='recent'?'selected':'')+'>Mais recentes</option>'+
+     '<option value="votes" '+(savedSort==='votes'?'selected':'')+'>Mais votados</option>'+
+     '<option value="price" '+(savedSort==='price'?'selected':'')+'>Menor preço</option>'+
+    '</select>';
+   filterBar.querySelectorAll('[data-saved-author]').forEach(b=>b.onclick=()=>{savedAuthorFilter=b.dataset.savedAuthor;renderSaved();});
+   $('savedSortSelect').onchange=e=>{savedSort=e.target.value;renderSaved();};
+  }else filterBar.innerHTML='';
+ }
+
+ let list=saved.map(x=>{const s=normalize(x.state),m=compute(s);return {x,s,m};});
+ if(savedAuthorFilter!=='all')list=list.filter(({x})=>((x.author||'Grupo').trim()||'Grupo')===savedAuthorFilter);
+ if(savedSort==='votes')list.sort((a,b)=>(b.x.votes?.length||0)-(a.x.votes?.length||0));
+ else if(savedSort==='price')list.sort((a,b)=>a.m.withMargin-b.m.withMargin);
+
+ $('savedList').innerHTML=list.length?list.map(({x,s,m})=>{
+  const author=(x.author||'Grupo').trim()||'Grupo';
+  const votes=Array.isArray(x.votes)?x.votes:[];
+  const voted=votes.includes(nickname);
   const perDay=m.days?m.withMargin/m.days:0;
   const diff=Math.round(m.withMargin-currentTotal);
   const deltaCls=diff<-5?'cheaper':diff>5?'pricier':'same';
@@ -1069,26 +1213,33 @@ function renderSaved(){
   const trains=m.legs.filter(l=>l.mode==='rail'||l.mode==='nightrail').length;
   const buses=m.legs.filter(l=>l.mode==='bus'||l.mode==='nightbus').length;
   const modeSummary=[flights?flights+' voo'+(flights>1?'s':''):null,trains?trains+' comboio'+(trains>1?'s':''):null,buses?buses+' autocarro'+(buses>1?'s':''):null].filter(Boolean).join(' · ')||'Sem ligações';
+  const when=savedDateFmt(x.date);
   return '<article class="panel saved-card">'+
+   '<div class="saved-author-row">'+
+    '<div class="saved-author-meta">'+authorBadge(author)+(when?'<small>'+esc(when)+'</small>':'')+'</div>'+
+    '<button type="button" class="vote-btn '+(voted?'voted':'')+'" data-vote-saved="'+esc(x.id)+'" title="Votos: '+esc(votes.join(', ')||'nenhum')+'">♥ '+votes.length+'</button>'+
+   '</div>'+
    '<div class="saved-card-top"><h2>'+esc(x.name)+'</h2><span class="delta-badge '+deltaCls+'">'+esc(deltaText)+'</span></div>'+
+   (x.notes?'<div class="saved-note">'+esc(x.notes)+'</div>':'')+
    '<div class="saved-metrics"><div><small>Duração</small><strong>'+m.days+' dias</strong></div><div><small>Por dia</small><strong>'+money(perDay)+'</strong></div><div><small>Viajantes</small><strong>'+s.people+'</strong></div></div>'+
    '<div class="saved-route-pills">'+(m.stops.length?m.stops.map(t=>'<span class="route-pill">'+esc(t.c.flag+' '+t.c.name+' · '+t.nights+'n')+'</span>').join(''):'<span class="muted">Sem destinos</span>')+'</div>'+
    '<div class="saved-total-row"><div class="saved-total">'+money(m.withMargin)+'</div><small>por pessoa com margem</small></div>'+
    '<div class="saved-modes">'+esc(modeSummary)+'</div>'+
-   '<div class="row" style="margin-top:4px"><button type="button" class="btn primary" style="flex:1" data-load="'+esc(x.id)+'">Abrir</button><button type="button" class="btn secondary" data-share-saved="'+esc(x.id)+'">Partilhar</button><button type="button" class="btn danger" data-delete-saved="'+esc(x.id)+'" aria-label="Eliminar versão" title="Eliminar">'+SVG.close+'</button></div>'+
+   '<div class="row" style="margin-top:4px"><button type="button" class="btn primary" style="flex:1" data-load="'+esc(x.id)+'">Abrir</button><button type="button" class="btn secondary" data-share-saved="'+esc(x.id)+'">Partilhar</button><button type="button" class="btn danger" data-delete-saved="'+esc(x.id)+'" aria-label="Eliminar proposta" title="Eliminar">'+SVG.close+'</button></div>'+
   '</article>';
- }).join(''):'<div class="empty" style="grid-column:1/-1">Ainda não guardaste versões. Guarda o plano atual antes de experimentar outro roteiro.</div>';
+ }).join(''):'<div class="empty" style="grid-column:1/-1">Ainda não existem propostas guardadas. Cria o teu roteiro no Planeador e clica em <strong>Guardar</strong> com o teu nome!</div>';
 }
 
 $('savedList').onclick=e=>{
  const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.voteSaved){voteSavedPlan(b.dataset.voteSaved);return;}
  const id=b.dataset.load||b.dataset.shareSaved||b.dataset.deleteSaved,found=saved.find(x=>x.id===id);if(!found)return;
- if(b.dataset.load){change(()=>state=normalize(found.state),'Plano carregado.');showPage('planner')}
+ if(b.dataset.load){change(()=>state=normalize(found.state),'Proposta de '+(found.author||'Grupo')+' carregada.');showPage('planner')}
  if(b.dataset.shareSaved)shareDialog(normalize(found.state));
  if(b.dataset.deleteSaved){
-  openModal('Eliminar versão',found.name,'<div class="modal-pad"><p class="muted">A versão guardada será removida. O plano atual mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar versão</button></div></div>');
+  openModal('Eliminar proposta',found.name+' · '+(found.author||'Grupo'),'<div class="modal-pad"><p class="muted">Esta proposta será removida para todo o grupo. O plano ativo mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar proposta</button></div></div>');
   $('cancelDelete').onclick=closeModal;
-  $('confirmDelete').onclick=()=>{saved=saved.filter(x=>x.id!==id);persist(true);closeModal();render(false);toast('Versão eliminada.')};
+  $('confirmDelete').onclick=()=>{closeModal();deleteSavedPlan(id);};
  }
 };
 

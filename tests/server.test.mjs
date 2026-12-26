@@ -4,6 +4,9 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createAppServer, buildPlatformLinks } from '../server.mjs';
 import { compute, preset, normalize } from '../dist/model.js';
+import { PRESETS } from '../dist/catalog.js';
+
+assert.equal(PRESETS.length, 4, 'Should only include the 4 original suggested trips');
 
 // 1. Test stayType & custom stayPrice math in model.js
 {
@@ -66,7 +69,7 @@ try {
  assert.equal(statusRes.livePricing, false);
 
  // Group sync PUT / GET
- const p = preset('east');
+ const p = preset('balanced');
  p.name = 'Leste em Grupo';
  const putRes = await fetch(`${baseUrl}/api/group`, {
   method: 'PUT',
@@ -78,6 +81,32 @@ try {
 
  const groupRes = await fetch(`${baseUrl}/api/group`).then(r => r.json());
  assert.equal(groupRes.plan.name, 'Leste em Grupo');
+
+ // Saved group trip proposals with author attribution & voting
+ const saveTrip = await fetch(`${baseUrl}/api/saved`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+   author: 'Inês',
+   item: { name: 'Roteiro da Inês', author: 'Inês', notes: 'Mais tempo em Paris', state: preset('long') }
+  })
+ }).then(r => r.json());
+ assert.equal(saveTrip.ok, true);
+ assert.equal(saveTrip.saved.length, 1);
+ assert.equal(saveTrip.saved[0].author, 'Inês');
+ assert.equal(saveTrip.saved[0].notes, 'Mais tempo em Paris');
+ assert.deepEqual(saveTrip.saved[0].votes, ['Inês']);
+
+ const savedId = saveTrip.saved[0].id;
+ const voteTrip = await fetch(`${baseUrl}/api/saved/vote`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ id: savedId, author: 'Marcelo' })
+ }).then(r => r.json());
+ assert.deepEqual(voteTrip.saved[0].votes, ['Inês', 'Marcelo']);
+
+ const delTrip = await fetch(`${baseUrl}/api/saved/${savedId}`, { method: 'DELETE' }).then(r => r.json());
+ assert.equal(delTrip.saved.length, 0);
 
  // Shortlist add, vote, delete
  const addShort = await fetch(`${baseUrl}/api/shortlist`, {

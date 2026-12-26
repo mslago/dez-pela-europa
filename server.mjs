@@ -155,6 +155,20 @@ function nightsBetween(checkin, checkout) {
  return Math.max(1, Math.min(60, Math.round((b - a) / 86400000)));
 }
 
+function normalizeSavedItem(raw, authorFallback = 'Grupo') {
+ if (!raw || typeof raw !== 'object' || !raw.state) return null;
+ const votes = Array.isArray(raw.votes) ? [...new Set(raw.votes.map(v => clean(v, 32)).filter(Boolean))].slice(0, 30) : [];
+ return {
+  id: /^[a-zA-Z0-9_-]{4,48}$/.test(raw.id || '') ? raw.id : uid(),
+  name: clean(raw.name, 75) || 'Plano',
+  author: clean(raw.author || authorFallback, 32) || 'Grupo',
+  notes: clean(raw.notes, 180),
+  votes,
+  date: raw.date || new Date().toISOString(),
+  state: normalize(raw.state)
+ };
+}
+
 function normalizeShortlistItem(raw, authorFallback = 'Grupo') {
  if (!raw || typeof raw !== 'object') return null;
  const title = clean(raw.title, 100);
@@ -532,12 +546,7 @@ export function createAppServer({
     updatedBy: clean(raw.updatedBy || 'Grupo', 32),
     plan: normalize(raw.plan || preset('balanced')),
     saved: Array.isArray(raw.saved)
-     ? raw.saved.filter(x => x && x.id && x.state).slice(0, 60).map(x => ({
-        id: clean(x.id, 48),
-        name: clean(x.name, 75) || 'Plano',
-        date: x.date || new Date().toISOString(),
-        state: normalize(x.state)
-       }))
+     ? raw.saved.map(x => normalizeSavedItem(x)).filter(Boolean).slice(0, 60)
      : [],
     shortlist: Array.isArray(raw.shortlist)
      ? raw.shortlist.map(x => normalizeShortlistItem(x)).filter(Boolean).slice(0, 160)
@@ -836,12 +845,7 @@ export function createAppServer({
      s.plan = normalize(body.plan);
     }
     if (Array.isArray(body.saved)) {
-     s.saved = body.saved.filter(x => x && x.id && x.state).slice(0, 60).map(x => ({
-      id: clean(x.id, 48),
-      name: clean(x.name, 75) || 'Plano',
-      date: x.date || new Date().toISOString(),
-      state: normalize(x.state)
-     }));
+     s.saved = body.saved.map(x => normalizeSavedItem(x, author)).filter(Boolean).slice(0, 60);
     }
     s.revision += 1;
     s.updatedAt = new Date().toISOString();
@@ -849,6 +853,55 @@ export function createAppServer({
     await persistStore();
     broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy, clientId: clean(body.clientId, 40) });
     return sendJson(res, 200, { ok: true, revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy });
+   }
+
+   if (pathname === '/api/saved' && req.method === 'POST') {
+    const s = await ensureStore();
+    const body = await readBody(req);
+    const author = clean(body.author || body.item?.author || 'Grupo', 32) || 'Grupo';
+    const item = normalizeSavedItem(body.item, author);
+    if (!item) return sendJson(res, 400, { ok: false, error: 'Dados do plano inválidos.' });
+    if (!item.votes.length && author) item.votes = [author];
+    const idx = s.saved.findIndex(x => x.id === item.id);
+    if (idx >= 0) s.saved[idx] = { ...item, votes: [...new Set([...s.saved[idx].votes, ...item.votes])] };
+    else {
+     s.saved.unshift(item);
+     s.saved = s.saved.slice(0, 60);
+    }
+    s.revision += 1;
+    s.updatedAt = new Date().toISOString();
+    s.updatedBy = author;
+    await persistStore();
+    broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy, clientId: clean(body.clientId, 40) });
+    return sendJson(res, 200, { ok: true, revision: s.revision, saved: s.saved });
+   }
+
+   if (pathname === '/api/saved/vote' && req.method === 'POST') {
+    const s = await ensureStore();
+    const body = await readBody(req);
+    const id = clean(body.id, 48);
+    const author = clean(body.author || 'Amigo', 32) || 'Amigo';
+    const target = s.saved.find(x => x.id === id);
+    if (!target) return sendJson(res, 404, { ok: false, error: 'Plano não encontrado.' });
+    if (target.votes.includes(author)) target.votes = target.votes.filter(v => v !== author);
+    else target.votes.push(author);
+    s.revision += 1;
+    s.updatedAt = new Date().toISOString();
+    s.updatedBy = author;
+    await persistStore();
+    broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy, clientId: clean(body.clientId, 40) });
+    return sendJson(res, 200, { ok: true, revision: s.revision, saved: s.saved });
+   }
+
+   if (pathname.startsWith('/api/saved/') && req.method === 'DELETE') {
+    const s = await ensureStore();
+    const id = clean(decodeURIComponent(pathname.slice('/api/saved/'.length)), 48);
+    s.saved = s.saved.filter(x => x.id !== id);
+    s.revision += 1;
+    s.updatedAt = new Date().toISOString();
+    await persistStore();
+    broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy });
+    return sendJson(res, 200, { ok: true, revision: s.revision, saved: s.saved });
    }
 
    if (pathname === '/api/shortlist' && req.method === 'POST') {
