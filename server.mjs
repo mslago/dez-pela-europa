@@ -166,8 +166,26 @@ function normalizeSavedItem(raw, authorFallback = 'Grupo') {
   notes: clean(raw.notes, 180),
   votes,
   date: raw.date || new Date().toISOString(),
-  state: normalize(raw.state)
+  state: normalize(raw.state),
+  ownerHash: typeof raw.ownerHash === 'string' && /^[a-f0-9]{64}$/.test(raw.ownerHash) ? raw.ownerHash : null
  };
+}
+
+// Nicknames are display labels, not authentication. A random browser secret
+// proves ownership of proposals created on that browser.
+function proposalOwnerHash(req) {
+ const token = req.headers['x-proposal-owner'];
+ return typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) ? sha256(token).toString('hex') : null;
+}
+function ownsProposal(item, hash) {
+ return Boolean(hash && item.ownerHash &&
+  crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(item.ownerHash, 'hex')));
+}
+function publicSaved(items, req) {
+ const hash = proposalOwnerHash(req);
+ return items.map(({ ownerHash, ...item }) => ({
+  ...item, shared: true, canDelete: ownsProposal({ ownerHash }, hash)
+ }));
 }
 
 function normalizeShortlistItem(raw, authorFallback = 'Grupo') {
@@ -557,7 +575,7 @@ export function createAppServer({
     updatedBy: clean(raw.updatedBy || 'Grupo', 32),
     plan: normalize(raw.plan || preset('balanced')),
     saved: Array.isArray(raw.saved)
-     ? raw.saved.map(x => normalizeSavedItem(x)).filter(Boolean).slice(0, 60)
+     ? raw.saved.map(x => normalizeSavedItem(x)).filter(Boolean)
      : [],
     shortlist: Array.isArray(raw.shortlist)
      ? raw.shortlist.map(x => normalizeShortlistItem(x)).filter(Boolean).slice(0, 160)
@@ -846,7 +864,7 @@ export function createAppServer({
 
    if (pathname === '/api/group' && req.method === 'GET') {
     const s = await ensureStore();
-    return sendJson(res, 200, { ok: true, ...s });
+    return sendJson(res, 200, { ok: true, ...s, saved: publicSaved(s.saved, req) });
    }
 
    if (pathname === '/api/group' && req.method === 'PUT') {
@@ -872,19 +890,19 @@ export function createAppServer({
     const author = clean(body.author || body.item?.author || 'Grupo', 32) || 'Grupo';
     const item = normalizeSavedItem(body.item, author);
     if (!item) return sendJson(res, 400, { ok: false, error: 'Dados do plano inválidos.' });
+    const ownerHash = proposalOwnerHash(req);
+    if (!ownerHash) return sendJson(res, 400, { ok: false, error: 'Atualiza a página para guardar uma proposta com propriedade protegida.' });
+    if (s.saved.some(x => x.id === item.id)) return sendJson(res, 409, { ok: false, error: 'Já existe uma proposta com este identificador. Guarda uma nova cópia.' });
+    if (s.saved.length >= 60) return sendJson(res, 409, { ok: false, error: 'O grupo atingiu o limite de 60 propostas. Pede a um autor para remover uma proposta sua.' });
+    item.ownerHash = ownerHash; // Never trust a client-supplied hash.
     if (!item.votes.length && author) item.votes = [author];
-    const idx = s.saved.findIndex(x => x.id === item.id);
-    if (idx >= 0) s.saved[idx] = { ...item, votes: [...new Set([...s.saved[idx].votes, ...item.votes])] };
-    else {
-     s.saved.unshift(item);
-     s.saved = s.saved.slice(0, 60);
-    }
+    s.saved.unshift(item);
     s.revision += 1;
     s.updatedAt = new Date().toISOString();
     s.updatedBy = author;
     await persistStore();
     broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy, clientId: clean(body.clientId, 40) });
-    return sendJson(res, 200, { ok: true, revision: s.revision, saved: s.saved });
+    return sendJson(res, 200, { ok: true, revision: s.revision, saved: publicSaved(s.saved, req) });
    }
 
    if (pathname === '/api/saved/vote' && req.method === 'POST') {
@@ -901,18 +919,21 @@ export function createAppServer({
     s.updatedBy = author;
     await persistStore();
     broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy, clientId: clean(body.clientId, 40) });
-    return sendJson(res, 200, { ok: true, revision: s.revision, saved: s.saved });
+    return sendJson(res, 200, { ok: true, revision: s.revision, saved: publicSaved(s.saved, req) });
    }
 
    if (pathname.startsWith('/api/saved/') && req.method === 'DELETE') {
     const s = await ensureStore();
     const id = clean(decodeURIComponent(pathname.slice('/api/saved/'.length)), 48);
+    const target = s.saved.find(x => x.id === id);
+    if (!target) return sendJson(res, 404, { ok: false, error: 'Proposta não encontrada.' });
+    if (!ownsProposal(target, proposalOwnerHash(req))) return sendJson(res, 403, { ok: false, error: 'Só o autor, no navegador que publicou a proposta, a pode eliminar.' });
     s.saved = s.saved.filter(x => x.id !== id);
     s.revision += 1;
     s.updatedAt = new Date().toISOString();
     await persistStore();
     broadcast('sync', { revision: s.revision, updatedAt: s.updatedAt, updatedBy: s.updatedBy });
-    return sendJson(res, 200, { ok: true, revision: s.revision, saved: s.saved });
+    return sendJson(res, 200, { ok: true, revision: s.revision, saved: publicSaved(s.saved, req) });
    }
 
    if (pathname === '/api/shortlist' && req.method === 'POST') {

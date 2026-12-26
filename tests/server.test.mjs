@@ -94,10 +94,11 @@ try {
  assert.equal(afterRace.plan.stops[1].nights,groupRes.plan.stops[1].nights);
 
 
+ const ownerInes='1'.repeat(64), ownerMarcelo='2'.repeat(64);
  // Saved group trip proposals with author attribution & voting
  const saveTrip = await fetch(`${baseUrl}/api/saved`, {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
+  headers: { 'Content-Type': 'application/json', 'X-Proposal-Owner': ownerInes },
   body: JSON.stringify({
    author: 'Inês',
    item: { name: 'Roteiro da Inês', author: 'Inês', notes: 'Mais tempo em Paris', state: preset('long') }
@@ -109,7 +110,20 @@ try {
  assert.equal(saveTrip.saved[0].notes, 'Mais tempo em Paris');
  assert.deepEqual(saveTrip.saved[0].votes, ['Inês']);
 
+ assert.equal(saveTrip.saved[0].canDelete,true);
+ assert.equal(Object.hasOwn(saveTrip.saved[0],'ownerHash'),false);
  const savedId = saveTrip.saved[0].id;
+ const ownerView=await fetch(baseUrl+'/api/group',{headers:{'X-Proposal-Owner':ownerInes}}).then(r=>r.json());
+ const otherView=await fetch(baseUrl+'/api/group',{headers:{'X-Proposal-Owner':ownerMarcelo}}).then(r=>r.json());
+ assert.equal(ownerView.saved[0].canDelete,true);
+ assert.equal(otherView.saved[0].canDelete,false);
+ assert.equal(Object.hasOwn(otherView.saved[0],'ownerHash'),false);
+ assert.equal((await fetch(baseUrl+'/api/saved/'+savedId,{method:'DELETE',headers:{'X-Proposal-Owner':ownerMarcelo}})).status,403);
+ assert.equal((await fetch(baseUrl+'/api/saved/'+savedId,{method:'DELETE'})).status,403);
+ // Matching the public nickname or submitting a forged ownerHash cannot overwrite a proposal.
+ const attempt=await fetch(baseUrl+'/api/saved',{method:'POST',headers:{'Content-Type':'application/json','X-Proposal-Owner':ownerMarcelo},body:JSON.stringify({author:'Inês',item:{...saveTrip.saved[0],name:'Overwrite attempt',ownerHash:'3'.repeat(64)}})});
+ assert.equal(attempt.status,409);
+
  const voteTrip = await fetch(`${baseUrl}/api/saved/vote`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
@@ -124,16 +138,18 @@ try {
  // Publishing another person's draft must not replace the first proposal.
  const proposalB=structuredClone(intact.saved[0].state);
  proposalB.stops[0].nights++;
- const newProposal=await fetch(baseUrl+'/api/saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Marcelo',item:{name:'Roteiro do Marcelo',state:proposalB}})}).then(r=>r.json());
+ const newProposal=await fetch(baseUrl+'/api/saved',{method:'POST',headers:{'Content-Type':'application/json','X-Proposal-Owner':ownerMarcelo},body:JSON.stringify({author:'Marcelo',item:{name:'Roteiro do Marcelo',state:proposalB}})}).then(r=>r.json());
  assert.equal(newProposal.saved.length,2);
  assert.equal(newProposal.saved.find(x=>x.id===savedId).state.stops[0].nights,intact.saved[0].state.stops[0].nights);
  assert.equal(newProposal.saved[0].state.stops[0].nights,proposalB.stops[0].nights);
  assert.deepEqual(newProposal.saved.find(x=>x.id===savedId).votes,['Inês','Marcelo']);
- await fetch(baseUrl+'/api/saved/'+newProposal.saved[0].id,{method:'DELETE'});
+ assert.equal(newProposal.saved[0].canDelete,true);
+ assert.equal(newProposal.saved.find(x=>x.id===savedId).canDelete,false);
+ await fetch(baseUrl+'/api/saved/'+newProposal.saved[0].id,{method:'DELETE',headers:{'X-Proposal-Owner':ownerMarcelo}});
 
 
 
- const delTrip = await fetch(`${baseUrl}/api/saved/${savedId}`, { method: 'DELETE' }).then(r => r.json());
+ const delTrip = await fetch(`${baseUrl}/api/saved/${savedId}`, { method: 'DELETE', headers: { 'X-Proposal-Owner': ownerInes } }).then(r => r.json());
  assert.equal(delTrip.saved.length, 0);
 
  // Shortlist add, vote, delete
@@ -284,3 +300,40 @@ try {
 
 console.log('Server, auth gate, rate limits, live stays search, caching, and group sync tests passed.');
 
+
+// Ownership survives server restart; proposals created before owner tokens stay protected.
+{
+ const folder=await fs.mkdtemp(path.join(os.tmpdir(),'dez-europa-owner-'));
+ const token='a'.repeat(64), legacyId='legacy-1';
+ const initial={revision:1,plan:preset('balanced'),saved:[{id:legacyId,name:'Proposta antiga',author:'Inês',state:preset('short'),votes:[]}],shortlist:[]};
+ await fs.writeFile(path.join(folder,'group-store.json'),JSON.stringify(initial));
+ let serverInstance;
+ let publishedId;
+ try{
+  for(let stage=0;stage<2;stage++){
+   const {server}=createAppServer({dataDir:folder,groupPassword:'',serpApiKey:''});
+   serverInstance=server;
+   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+   const base='http://127.0.0.1:'+server.address().port;
+   const headers={'X-Proposal-Owner':token,'Content-Type':'application/json'};
+   const view=await fetch(base+'/api/group',{headers}).then(r=>r.json());
+   assert.equal(view.saved.find(x=>x.id===legacyId).canDelete,false);
+   assert.equal((await fetch(base+'/api/saved/'+legacyId,{method:'DELETE',headers})).status,403);
+   if(stage===0){
+    const body=JSON.stringify({author:'Inês',item:{name:'Nova proposta',state:preset('balanced')}});
+    assert.equal((await fetch(base+'/api/saved',{method:'POST',headers:{'Content-Type':'application/json'},body})).status,400);
+    const created=await fetch(base+'/api/saved',{method:'POST',headers,body}).then(r=>r.json());
+    assert.equal(created.ok,true);
+    publishedId=created.saved[0].id;
+    assert.equal(created.saved[0].canDelete,true);
+   }else{
+    assert.equal(view.saved.find(x=>x.id===publishedId).canDelete,true);
+    assert.equal((await fetch(base+'/api/saved/'+publishedId,{method:'DELETE',headers})).status,200);
+   }
+   await new Promise(resolve=>server.close(resolve));serverInstance=null;
+  }
+ }finally{
+  if(serverInstance)await new Promise(resolve=>serverInstance.close(resolve));
+  await fs.rm(folder,{recursive:true,force:true});
+ }
+}
