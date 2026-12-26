@@ -886,7 +886,7 @@ select {
 .vector-map { opacity: 0; pointer-events: none; overflow: hidden; z-index: 1; transition: opacity 0.22s ease; }
 .vector-map.ready { opacity: 1; }
 .tiles { z-index: 0; }
-.route-map > canvas { z-index: 2; cursor: grab; touch-action: pan-y; }
+.route-map > canvas { z-index: 2; cursor: grab; touch-action: none; }
 .route-map > canvas:active { cursor: grabbing; }
 .vector-map .maplibregl-canvas-container, .vector-map canvas { position: absolute; inset: 0; }
 .tiles img { position: absolute; max-width: none; filter: saturate(0.48) sepia(0.07) contrast(0.96); display: block; }
@@ -2526,3 +2526,14 @@ body.auth-locked .shell {
 .comparison-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .comparison-table th, .comparison-table td { min-width: 115px; padding: 10px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border, #8883); }
 .comparison-table th small { display: block; font-weight: normal; color: var(--text-soft); margin-top: 4px; }
+
+
+/* Google dark map: keep native gestures, logo and copyright accessible. */
+.google-map{position:absolute;inset:0;z-index:2;visibility:hidden;pointer-events:none}
+.route-map.google-ready .google-map{visibility:visible;pointer-events:auto}
+.route-map.google-ready>canvas,.route-map.google-ready>.map-attribution,.route-map.google-ready>.tiles,.route-map.google-ready>.vector-map{visibility:hidden;pointer-events:none}
+.route-map.google-ready .map-status{bottom:32px;pointer-events:none}
+.google-route-marker{position:absolute;display:flex;align-items:center;gap:5px;transform:translate(-12px,-12px);padding:0;border:0;background:transparent;white-space:nowrap;color:#fff;cursor:pointer;font:700 12px var(--font-sans)}
+.google-route-number{display:grid;place-items:center;flex:none;width:24px;height:24px;border:2px solid #0b1117;border-radius:50%;background:#203446;box-shadow:0 1px 5px #0008;font-size:11px}
+.google-route-label{background:#131d27;padding:4px 8px;border:1px solid #334555;border-radius:7px;box-shadow:0 1px 5px #0006}
+.google-route-marker.highlighted .google-route-number,.google-route-marker.highlighted .google-route-label{background:#ff7e55;color:#1c0b05;border-color:#ff9d7a}

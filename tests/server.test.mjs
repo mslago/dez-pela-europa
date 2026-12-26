@@ -225,7 +225,7 @@ try {
 
 // 5. Test GROUP_PASSWORD auth gate, signed session cookie, logout, robots.txt & brute-force rate limiter
 const tmpDir3 = await fs.mkdtemp(path.join(os.tmpdir(), 'dez-europa-auth-'));
-const { server: s3 } = createAppServer({ dataDir: tmpDir3, groupPassword: 'europa2027-secret', fetchImpl: mockOverpassFetch });
+const { server: s3 } = createAppServer({ dataDir: tmpDir3, groupPassword: 'europa2027-secret', googleMapsBrowserKey: 'browser-key-test', fetchImpl: mockOverpassFetch });
 await new Promise(resolve => s3.listen(0, '127.0.0.1', resolve));
 try {
  const authUrl = `http://127.0.0.1:${s3.address().port}`;
@@ -238,6 +238,7 @@ try {
  const st = await fetch(`${authUrl}/api/status`).then(r => r.json());
  assert.equal(st.authRequired, true);
  assert.equal(st.authenticated, false);
+ assert.equal(st.googleMapsBrowserKey, undefined);
 
  // Unauthenticated API requests must be blocked with 401
  assert.equal((await fetch(`${authUrl}/api/group`)).status, 401);
@@ -281,6 +282,8 @@ try {
  // Authenticated request now succeeds
  const authedGroup = await fetch(`${authUrl}/api/group`, { headers: { Cookie: cookiePair } });
  assert.equal(authedGroup.status, 200);
+ const authedStatus=await fetch(authUrl+'/api/status',{headers:{Cookie:cookiePair}}).then(r=>r.json());
+ assert.equal(authedStatus.googleMapsBrowserKey,'browser-key-test');
 
  // Tampered cookie is rejected
  const tampered = await fetch(`${authUrl}/api/group`, { headers: { Cookie: cookiePair + 'x' } });
@@ -291,4 +294,5 @@ try {
 }
 
 console.log('Server, auth gate, rate limits, live stays search, caching, and group sync tests passed.');
+
 

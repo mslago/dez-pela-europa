@@ -24,6 +24,12 @@ O servidor privado ativa automaticamente:
   - **Sem chave API:** pesquisa propriedades reais em cada cidade via **OpenStreetMap Overpass** com estimativas calibradas para agosto de 2027 + botões diretos preenchidos com datas e viajantes para **Airbnb (grupo inteiro e divisão inteligente 5+5)**, **Booking.com**, **Hostelworld** e **Google Hotels**.
   - **Com `SERPAPI_KEY` (opcional):** copia `.env.example` para `.env` e define `SERPAPI_KEY=...` para obter preços em EUR, fotos e avaliações em tempo real via *Google Hotels & Google Vacation Rentals*.
 
+## Google Maps (opcional)
+ 
+Define `GOOGLE_MAPS_BROWSER_KEY=...` no ficheiro `.env` da VM (nunca no Git). No Google Cloud, ativa a **Maps JavaScript API**, usa uma chave de navegador de produção, restringe-a aos sites autorizados (por exemplo, `https://viagem.mslago.me/*`) e configura quotas de utilização. A Demo Key é para testes/protótipos, não para produção. A chave de navegador é visível às ferramentas de desenvolvimento, pelo que as restrições de domínio e API são indispensáveis. A chave SerpApi é independente.
+ 
+Após reiniciar o servidor, o Google Maps escuro fica disponível para o grupo autenticado. O botão de base permite alternar entre Google Maps, OpenFreeMap e OSM. Sem chave ou se o Google falhar, o mapa continua a funcionar com as bases abertas. Usa roda do rato, trackpad, gesto de pinça, duplo clique ou os botões +/− para aproximar e afastar.
+ 
 ## Modo estático (ex.: GitHub Pages)
 
 Sem o servidor privado, as propostas ficam no navegador; podes partilhar um roteiro através do link ou JSON, mas os votos e as propostas não se sincronizam.
@@ -48,3 +54,4 @@ node tests/map.test.mjs
 node tests/sortable.test.mjs
 node tests/server.test.mjs
 ```
+

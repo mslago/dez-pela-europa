@@ -168,6 +168,7 @@ function stopSSE(){
 function lockForAuth(){
  stopSSE();
  serverInfo.locked=true;
+ serverInfo.googleMapsBrowserKey='';map?.configureGoogle('');
  document.body.classList.add('auth-locked');
  updateServerBadge();
  authDialog();
@@ -183,9 +184,11 @@ async function completeAuthUnlock(){
   authRequired:Boolean(status.authRequired),
   locked:false,
   livePricing:Boolean(status.livePricing),
+  googleMapsBrowserKey:status.googleMapsBrowserKey||'',
   provider:status.provider||'osm_overpass',
   revision:status.revision||1
  };
+ map?.configureGoogle(serverInfo.googleMapsBrowserKey);
  document.body.classList.remove('auth-locked');
  updateServerBadge();
  await syncGroup();
@@ -442,6 +445,7 @@ function renderPlanner(){
    hoverId=>{document.querySelectorAll('.stop.highlight').forEach(el=>el.classList.remove('highlight'));if(hoverId)$('stop-'+hoverId)?.classList.add('highlight')}
   );
  }
+ map.configureGoogle(serverInfo.googleMapsBrowserKey);
  map.set(model,state);
 }
 
@@ -1414,4 +1418,5 @@ showPage(page);
 persist();
 if(imported)toast('Plano partilhado importado. Podes editar a tua cópia.');
 initServerSync();
+
 
