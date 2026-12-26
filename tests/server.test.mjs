@@ -110,6 +110,13 @@ try {
  assert.deepEqual(saveTrip.saved[0].votes, ['Inês']);
 
  const savedId = saveTrip.saved[0].id;
+ const deleteBy=(id,author)=>fetch(baseUrl+'/api/saved/'+id,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({author})});
+ assert.equal((await deleteBy(savedId,'Marcelo')).status,403);
+ assert.equal((await deleteBy(savedId,'')).status,403);
+ assert.equal((await fetch(baseUrl+'/api/saved/'+savedId,{method:'DELETE'})).status,403);
+ const overwrite=await fetch(baseUrl+'/api/saved',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Marcelo',item:{...saveTrip.saved[0],name:'Overwrite attempt'}})});
+ assert.equal(overwrite.status,409);
+
  const voteTrip = await fetch(`${baseUrl}/api/saved/vote`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
@@ -129,11 +136,12 @@ try {
  assert.equal(newProposal.saved.find(x=>x.id===savedId).state.stops[0].nights,intact.saved[0].state.stops[0].nights);
  assert.equal(newProposal.saved[0].state.stops[0].nights,proposalB.stops[0].nights);
  assert.deepEqual(newProposal.saved.find(x=>x.id===savedId).votes,['Inês','Marcelo']);
- await fetch(baseUrl+'/api/saved/'+newProposal.saved[0].id,{method:'DELETE'});
+ assert.equal((await deleteBy(newProposal.saved[0].id,'Inês')).status,403);
+ assert.equal((await deleteBy(newProposal.saved[0].id,'Marcelo')).status,200);
 
 
 
- const delTrip = await fetch(`${baseUrl}/api/saved/${savedId}`, { method: 'DELETE' }).then(r => r.json());
+ const delTrip = await deleteBy(savedId,' inêS ').then(r=>r.json());
  assert.equal(delTrip.saved.length, 0);
 
  // Shortlist add, vote, delete

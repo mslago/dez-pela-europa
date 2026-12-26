@@ -557,7 +557,7 @@ export function createAppServer({
     updatedBy: clean(raw.updatedBy || 'Grupo', 32),
     plan: normalize(raw.plan || preset('balanced')),
     saved: Array.isArray(raw.saved)
-     ? raw.saved.map(x => normalizeSavedItem(x)).filter(Boolean).slice(0, 60)
+     ? raw.saved.map(x => normalizeSavedItem(x)).filter(Boolean)
      : [],
     shortlist: Array.isArray(raw.shortlist)
      ? raw.shortlist.map(x => normalizeShortlistItem(x)).filter(Boolean).slice(0, 160)
@@ -873,12 +873,9 @@ export function createAppServer({
     const item = normalizeSavedItem(body.item, author);
     if (!item) return sendJson(res, 400, { ok: false, error: 'Dados do plano inválidos.' });
     if (!item.votes.length && author) item.votes = [author];
-    const idx = s.saved.findIndex(x => x.id === item.id);
-    if (idx >= 0) s.saved[idx] = { ...item, votes: [...new Set([...s.saved[idx].votes, ...item.votes])] };
-    else {
-     s.saved.unshift(item);
-     s.saved = s.saved.slice(0, 60);
-    }
+    if (s.saved.some(x => x.id === item.id)) return sendJson(res, 409, { ok: false, error: 'Já existe uma proposta com este identificador. Guarda uma nova cópia.' });
+    if (s.saved.length >= 60) return sendJson(res, 409, { ok: false, error: 'O grupo atingiu o limite de 60 propostas. Pede a um autor para remover uma proposta sua.' });
+    s.saved.unshift(item);
     s.revision += 1;
     s.updatedAt = new Date().toISOString();
     s.updatedBy = author;
@@ -907,6 +904,14 @@ export function createAppServer({
    if (pathname.startsWith('/api/saved/') && req.method === 'DELETE') {
     const s = await ensureStore();
     const id = clean(decodeURIComponent(pathname.slice('/api/saved/'.length)), 48);
+    const body = await readBody(req);
+    const target = s.saved.find(x => x.id === id);
+    if (!target) return sendJson(res, 404, { ok: false, error: 'Proposta não encontrada.' });
+    // The group uses a shared password and trusts unique, honest nicknames.
+    const author = typeof body.author === 'string' ? clean(body.author, 32).normalize('NFC').toLowerCase() : '';
+    if (!author || author !== clean(target.author, 32).normalize('NFC').toLowerCase()) {
+     return sendJson(res, 403, { ok: false, error: 'Só o autor pode eliminar esta proposta.' });
+    }
     s.saved = s.saved.filter(x => x.id !== id);
     s.revision += 1;
     s.updatedAt = new Date().toISOString();

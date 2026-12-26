@@ -284,7 +284,7 @@ function serverSettingsDialog(){
   e.preventDefault();
   nickname=(new FormData(e.target).get('nick')||'').toString().trim().slice(0,30)||'Amigo';
   try{localStorage.setItem(nickKey,nickname);}catch{}
-  updateServerBadge();closeModal();if(page==='stays')renderStays();
+  updateServerBadge();closeModal();if(page==='stays')renderStays();if(page==='saved')renderSaved();
   toast('Nome atualizado para '+nickname+'.');
  };
 }
@@ -1158,6 +1158,7 @@ function saveDialog(){
      persist();render(false);toast('Proposta de '+author+' guardada para o grupo.');
      return;
     }
+    const error=await res.json().catch(()=>({}));toast(error.error||'Não foi possível guardar a proposta.');return;
    }catch{}
    toast('Não foi possível guardar a proposta no grupo. Tenta novamente.');return;
   }
@@ -1190,11 +1191,20 @@ async function voteSavedPlan(id){
  persist();render(false);
 }
 
+// Nicknames are used as friendly identity labels in the trusted group.
+function canDeleteSaved(item){
+ const name=value=>String(value||'').trim().normalize('NFC').toLowerCase();
+ return Boolean(item&&name(nickname)&&name(item.author||'Grupo')===name(nickname));
+}
+
 async function deleteSavedPlan(id){
+ const item=saved.find(x=>x.id===id);
+ if(!canDeleteSaved(item)){toast('Só podes eliminar as tuas propostas.');return;}
  if(serverInfo.connected&&!serverInfo.locked){
   try{
-   const res=await fetch('/api/saved/'+encodeURIComponent(id),{method:'DELETE'});
+   const res=await fetch('/api/saved/'+encodeURIComponent(id),{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:nickname,clientId})});
    if(res.status===401){lockForAuth();return;}
+   if(res.status===403){toast('Só o autor pode eliminar esta proposta.');pullGroupState();return;}
    if(res.ok){
     const data=await res.json();
     if(data.revision>=serverInfo.revision){serverInfo.revision=data.revision;saved=data.saved;}
@@ -1288,7 +1298,7 @@ function renderSaved(){
    '<div class="saved-route-pills">'+(m.stops.length?m.stops.map(t=>'<span class="route-pill">'+esc(t.c.flag+' '+t.c.name+' · '+t.nights+'n')+'</span>').join(''):'<span class="muted">Sem destinos</span>')+'</div>'+
    '<div class="saved-total-row"><div class="saved-total">'+money(m.withMargin)+'</div><small>por pessoa com margem</small></div>'+
    '<div class="saved-modes">'+esc(modeSummary)+'</div>'+
-   '<div class="row" style="margin-top:4px"><button type="button" class="btn primary" style="flex:1" data-load="'+esc(x.id)+'">Abrir cópia</button><button type="button" class="btn secondary" data-share-saved="'+esc(x.id)+'">Partilhar</button><button type="button" class="btn danger" data-delete-saved="'+esc(x.id)+'" aria-label="Eliminar proposta" title="Eliminar">'+SVG.close+'</button></div>'+
+   '<div class="row" style="margin-top:4px"><button type="button" class="btn primary" style="flex:1" data-load="'+esc(x.id)+'">Abrir cópia</button><button type="button" class="btn secondary" data-share-saved="'+esc(x.id)+'">Partilhar</button>'+(canDeleteSaved(x)?'<button type="button" class="btn danger" data-delete-saved="'+esc(x.id)+'" aria-label="Eliminar proposta" title="Eliminar">'+SVG.close+'</button>':'')+'</div>'+
   '</article>';
  }).join(''):'<div class="empty" style="grid-column:1/-1">Ainda não existem propostas guardadas. Cria o teu roteiro no Planeador e clica em <strong>Guardar</strong> com o teu nome!</div>';
 }
@@ -1309,7 +1319,7 @@ $('savedList').onclick=e=>{
  const id=b.dataset.load||b.dataset.shareSaved||b.dataset.deleteSaved,found=saved.find(x=>x.id===id);if(!found)return;
  if(b.dataset.load){if(!confirm('Abrir uma cópia desta proposta no teu planeador? O teu rascunho atual será substituído; podes usar Desfazer.'))return;change(()=>state=normalize(found.state),'Cópia da proposta de '+(found.author||'Grupo')+' carregada no teu itinerário.');showPage('planner')}
  if(b.dataset.shareSaved)shareDialog(normalize(found.state));
- if(b.dataset.deleteSaved){
+ if(b.dataset.deleteSaved&&canDeleteSaved(found)){
   openModal('Eliminar proposta',found.name+' · '+(found.author||'Grupo'),'<div class="modal-pad"><p class="muted">Esta proposta será removida para todo o grupo. O teu itinerário pessoal mantém-se.</p><div class="modal-actions"><button type="button" class="btn secondary" id="cancelDelete">Cancelar</button><button type="button" class="btn danger" id="confirmDelete">Eliminar proposta</button></div></div>');
   $('cancelDelete').onclick=closeModal;
   $('confirmDelete').onclick=()=>{closeModal();deleteSavedPlan(id);};
