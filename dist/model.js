@@ -52,7 +52,7 @@ export function normalize(raw){
    let id=clean(x.id,45);if(!/^[a-zA-Z0-9-]+$/.test(id)||used.has(id)||id==='start'||id==='end')id=uid();used.add(id);
    const stayType=['hostel','airbnb','hotel'].includes(x.stayType)?x.stayType:'hostel';
    const stayPrice=x.stayPrice===null||x.stayPrice===undefined||x.stayPrice===''||!Number.isFinite(Number(x.stayPrice))?null:clamp(x.stayPrice,0,5000,0);
-   return {id,city:x.city,nights:int(x.nights,1,60,2),outings:x.outings===null||x.outings===undefined||x.outings===''?null:int(x.outings,0,60,0),stayType,stayPrice,stayName:clean(x.stayName,85),stayUrl:safeUrl(x.stayUrl)};
+   return {id,city:x.city,nights:int(x.nights,1,60,2),outings:x.outings===null||x.outings===undefined||x.outings===''?null:int(x.outings,0,60,0),stayType,stayPrice,stayName:clean(x.stayName,85),stayUrl:safeUrl(x.stayUrl),stayQuote:x.stayQuote&&typeof x.stayQuote==='object'?{checkin:clean(x.stayQuote.checkin,10),checkout:clean(x.stayQuote.checkout,10),people:int(x.stayQuote.people,0,100,0)}:null};
  });
  const valid=new Set(['start','end',...used]);s.legs={};for(const [k,v] of Object.entries(plain(raw.legs)).slice(0,300)){
    const [a,b,...rest]=k.split('>');if(rest.length||!valid.has(a)||!valid.has(b)||a===b||!v||typeof v!=='object')continue;
@@ -135,10 +135,12 @@ export function compute(s){
    outgoing=buildLeg(t.c,next,t.id,last?'end':stops[i+1].id,s);
   }
   const meals=t.nights+(outgoing?.nights||0)+(last?1:0),localDays=t.nights+(last?1:0),outings=t.outings??(t.nights>=2?Math.max(1,Math.floor(t.nights/3)):0);
-  const stayOptions=stayEstimatesFor(t.c),stayRate=t.stayPrice??stayOptions[t.stayType]??t.c.hostel;
+  const stayStale=t.stayPrice!=null&&Boolean(t.stayName||t.stayQuote)&&(!t.stayQuote||t.stayQuote.checkin!==arrive||t.stayQuote.checkout!==leave||t.stayQuote.people!==s.people);
+   const stayPrice=stayStale?null:t.stayPrice;
+   const stayOptions=stayEstimatesFor(t.c),stayRate=stayPrice??stayOptions[t.stayType]??t.c.hostel;
   const breakdown={hostel:t.nights*stayRate,food:meals*t.c.food,local:localDays*t.c.local,activity:t.nights*t.c.activity,night:outings*t.c.night};
-  sum('hostel',breakdown.hostel,t.stayPrice!=null?.95:.72,t.stayPrice!=null?1.08:1.45);sum('food',breakdown.food,.8,1.25);sum('local',breakdown.local,.85,1.25);sum('activity',breakdown.activity,.65,1.4);sum('night',breakdown.night,.7,1.4);
-  visits.push({...t,arrive,leave,meals,localDays,outings,stayOptions,stayRate,breakdown,total:Object.values(breakdown).reduce((a,b)=>a+b,0)});
+  sum('hostel',breakdown.hostel,stayPrice!=null?.95:.72,stayPrice!=null?1.08:1.45);sum('food',breakdown.food,.8,1.25);sum('local',breakdown.local,.85,1.25);sum('activity',breakdown.activity,.65,1.4);sum('night',breakdown.night,.7,1.4);
+  visits.push({...t,stayPrice,stayStale,arrive,leave,meals,localDays,outings,stayOptions,stayRate,breakdown,total:Object.values(breakdown).reduce((a,b)=>a+b,0)});
  }
  if(stops.length&&s.roundTrip)push(stops.at(-1).c,cities[s.origin],stops.at(-1).id,'end');
  const visitingUK=stops.some(t=>t.c.zone==='uk');
@@ -154,3 +156,4 @@ export function compute(s){
 export function moveStop(s,id,direction){const i=s.stops.findIndex(x=>x.id===id),j=i+direction;if(i<0||j<0||j>=s.stops.length)return false;[s.stops[i],s.stops[j]]=[s.stops[j],s.stops[i]];return true;}
 export function encodePlan(s){const bytes=new TextEncoder().encode(JSON.stringify(s));let out='';for(const b of bytes)out+=String.fromCharCode(b);return btoa(out).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');}
 export function decodePlan(v){if(v.length>160000)throw Error('Plano demasiado grande');const raw=atob(v.replace(/-/g,'+').replace(/_/g,'/'));return normalize(JSON.parse(new TextDecoder().decode(Uint8Array.from(raw,x=>x.charCodeAt(0)))));}
+
